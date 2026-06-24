@@ -21,7 +21,7 @@
       "description": "重启can",
       "instruction_id": [
         "K500038",
-        "CTRL_WAIT_3000ms",
+        "CTRL_WAIT_1000ms",
         "K500037"
       ],
       "domain": "business",
