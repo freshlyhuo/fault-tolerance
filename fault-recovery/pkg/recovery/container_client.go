@@ -20,7 +20,11 @@ type ContainerClient interface {
 }
 
 type DispatchResponse struct {
-	Command struct {
+	Executor        string `json:"executor,omitempty"`
+	ExecutionStatus string `json:"execution_status,omitempty"`
+	TransportStatus string `json:"transport_status,omitempty"`
+	EffectStatus    string `json:"effect_status,omitempty"`
+	Command         struct {
 		Name string `json:"name"`
 	} `json:"command"`
 	Decision struct {
@@ -30,6 +34,17 @@ type DispatchResponse struct {
 	Sent  bool `json:"sent"`
 	Bytes int  `json:"bytes"`
 }
+
+// DispatchError carries the new container's explicit retry policy. Legacy
+// containers without this field retain their existing retry behavior.
+type DispatchError struct {
+	Code     string
+	Message  string
+	CanRetry bool
+}
+
+func (e *DispatchError) Error() string   { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+func (e *DispatchError) Retryable() bool { return e.CanRetry }
 
 type VSOAContainerClient struct {
 	addr     string
@@ -93,10 +108,19 @@ func (c *VSOAContainerClient) Dispatch(ctx context.Context, instructionID string
 		return DispatchResponse{}, fmt.Errorf("connect repair container failed: %w", err)
 	}
 
+	meta, err := metadataForDispatch(ctx)
+	if err != nil {
+		return DispatchResponse{}, fmt.Errorf("create dispatch request ID: %w", err)
+	}
 	reqBody, err := json.Marshal(map[string]interface{}{
 		"command_name": instructionID,
 		"send":         true,
 		"metrics":      metrics,
+		"request_id":   meta.RequestID,
+		"trace_id":     meta.TraceID,
+		"plan_id":      meta.PlanID,
+		"target_id":    meta.TargetID,
+		"step":         meta.Step,
 	})
 	if err != nil {
 		return DispatchResponse{}, fmt.Errorf("marshal dispatch request failed: %w", err)
@@ -121,14 +145,20 @@ func (c *VSOAContainerClient) Dispatch(ctx context.Context, instructionID string
 		}
 	}
 
-	var envelope struct {
-		OK    bool             `json:"ok"`
-		Data  DispatchResponse `json:"data"`
-		Error string           `json:"error"`
-	}
 	body, err := responseBody(reply)
 	if err != nil {
 		return DispatchResponse{}, err
+	}
+	return decodeDispatchResponse(body)
+}
+
+func decodeDispatchResponse(body []byte) (DispatchResponse, error) {
+	var envelope struct {
+		OK        bool             `json:"ok"`
+		Data      DispatchResponse `json:"data"`
+		Error     string           `json:"error"`
+		ErrorCode string           `json:"error_code"`
+		Retryable *bool            `json:"retryable"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return DispatchResponse{}, fmt.Errorf("decode dispatch response failed: %w", err)
@@ -137,10 +167,22 @@ func (c *VSOAContainerClient) Dispatch(ctx context.Context, instructionID string
 		if envelope.Error == "" {
 			envelope.Error = "repair container returned ok=false"
 		}
+		if envelope.Retryable != nil {
+			return envelope.Data, &DispatchError{Code: envelope.ErrorCode, Message: envelope.Error, CanRetry: *envelope.Retryable}
+		}
 		return DispatchResponse{}, errors.New(envelope.Error)
 	}
 	if !envelope.Data.Decision.Allow {
 		return envelope.Data, fmt.Errorf("repair container rejected dispatch: %s", envelope.Data.Decision.Reason)
+	}
+	if envelope.Data.Executor == "microservice" {
+		if envelope.Data.ExecutionStatus != "SUCCEEDED" || envelope.Data.TransportStatus != "REPLIED" {
+			return envelope.Data, &DispatchError{Code: "RESULT_UNKNOWN", Message: "microservice execution was not confirmed", CanRetry: false}
+		}
+		return envelope.Data, nil
+	}
+	if envelope.Data.Executor != "" && envelope.Data.Executor != "serial" {
+		return envelope.Data, &DispatchError{Code: "UNKNOWN_EXECUTOR", Message: envelope.Data.Executor, CanRetry: false}
 	}
 	if !envelope.Data.Sent || envelope.Data.Bytes <= 0 {
 		return envelope.Data, fmt.Errorf("repair container did not send frame: sent=%v bytes=%d", envelope.Data.Sent, envelope.Data.Bytes)

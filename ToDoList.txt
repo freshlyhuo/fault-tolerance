@@ -1,7 +1,252 @@
-1.故障树构建：
-Q:基本事件的告警码，目前是写死，应该也要配置化？  
-A:不需要，如果配置化，代表监测指标也能变化，实际上这个需要修改上下流的数据传输格式
+[root@sylixos:/apps/fault_tolerance]# ./board-fault-runner-sylixos -repair-addr 127.0.0.1:4551 power_dispatch
+[board-test] app_dir=/apps/fault_tolerance
+[board-test] scenario=power_dispatch
+[board-test] runs=3
+[board-test] pubsub=127.0.0.1:6551/hardware/metrics repair=127.0.0.1:4551
+[board-test] thresholds=./thresholds.json
+[board-test] sampling=./docs/采样.md
+[board-test] run=1 publisher_log=/apps/fault_tolerance/logs/board-publisher-power_dispatch-run1.log
+[board-test] run=1 integration_log=/apps/fault_tolerance/logs/integration-power_dispatch-run1.log
+[硬件PubSub] 已连接 127.0.0.1:6551 ("board-hardware-pubsub-scenarios")，订阅URL=/hardware/metrics
+========== 软件容错测试 ==========
+故障树配置: ./fault-diagnosis/configs/fault_trees_multi_template.json
+故障码处置程序映射配置: ./fault-recovery/configs/recovery_plan_mapping_template.json
+硬件PubSub: 127.0.0.1:6551 /hardware/metrics
+仿真修复反馈: 127.0.0.1:6551 /hardware/repair-feedback
+测试场景: power_dispatch
+自动退出诊断数: 1
+等待硬件指标、告警和诊断结果...
+================================================
 
-2.阈值配置化
+========== 告警事件 ==========
 
-TMAN01050 通用连接机构支架电流范围2.2-2.5 目前看到低于2.2的问题
+【触发告警】共 2 个:
+  [YW-power-TMEZD01095cjb_BatteryVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BatteryVoltage
+    消息: 蓄电池电压异常: 18.50V (正常[21.00,29.40]V)
+    指标值: 18.50
+    时间戳: 1744090535
+
+  [YW-power-TMEZD01096cjb_BusVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BusVoltage
+    消息: 母线电压异常: 18.00V (正常[21.00,29.40]V)
+    指标值: 18.00
+    时间戳: 1744090535
+
+==============================
+
+已发送 2 个告警到故障诊断模块
+[perf][health_alert] trace=YW-power-TMEZD01095cjb_BatteryVoltage t_ms=1744090535024 alert=YW-power-TMEZD01095cjb_BatteryVoltage fault=YW-RG-ZD-3
+[perf][diagnosis_result] trace=DIAG-20250408053535 t_ms=1744090535031 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=FIRING
+
+========================================================================
+[故障诊断结果 #1] status=FIRING
+========================================================================
+诊断ID:   DIAG-20250408053535
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: [T3-TOP-001 T3-MID-002 T3-MID-001 T3-EVT-001 NOT-T3-EVT-003]
+基本事件: [T3-EVT-001]
+========================================================================
+[perf][health_alert] trace=YW-power-TMEZD01096cjb_BusVoltage t_ms=1744090535024 alert=YW-power-TMEZD01096cjb_BusVoltage fault=YW-RG-ZD-3
+[perf][recovery_plan_start] trace=DIAG-20250408053535 t_ms=1744090535032 plan=RP-003
+2025/04/08 05:35:35 [recovery][dispatch] trace=DIAG-20250408053535 plan=RP-003 target=BatteryVoltage step=0 instruction=K50032
+2025/04/08 05:35:35 recovery result: target=BatteryVoltage fault=YW-RG-ZD-3 action=RP-003 status=SUCCESS msg=SUCCESS err=
+[perf][recovery_plan_finish] trace=DIAG-20250408053535 t_ms=1744090535039 plan=RP-003 status=SUCCESS error=""
+已发送 2 个告警到故障诊断模块（触发 0 个，恢复 2 个）
+[perf][diagnosis_result] trace=DIAG-20250408053541 t_ms=1744090541025 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=RESOLVED
+
+========================================================================
+[故障诊断结果 #2] status=RESOLVED
+========================================================================
+诊断ID:   DIAG-20250408053541
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: []
+基本事件: []
+========================================================================
+
+========== 场景级性能结果 ==========
+场景: power_dispatch
+P-005 端到端故障修复时间: 6001 ms
+[perf][e2e_recovery_time] scenario=power_dispatch duration_ms=6001 status=CONFIRMED
+诊断准确度: 1/1 (100.00%)
+[perf][diagnosis_accuracy] scenario=power_dispatch correct=1 total=1 accuracy=100.00
+诊断结果: tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 recovery_status=CONFIRMED
+====================================
+PASS: 已输出 2 条诊断结果
+[board-test] run=1 e2e_recovery_time_ms=6001
+[board-test] run=1 diagnosis_accuracy=1/1 100.00%
+[board-test] run=2 publisher_log=/apps/fault_tolerance/logs/board-publisher-power_dispatch-run2.log
+[board-test] run=2 integration_log=/apps/fault_tolerance/logs/integration-power_dispatch-run2.log
+[硬件PubSub] 已连接 127.0.0.1:6551 ("board-hardware-pubsub-scenarios")，订阅URL=/hardware/metrics
+========== 软件容错测试 ==========
+故障树配置: ./fault-diagnosis/configs/fault_trees_multi_template.json
+故障码处置程序映射配置: ./fault-recovery/configs/recovery_plan_mapping_template.json
+硬件PubSub: 127.0.0.1:6551 /hardware/metrics
+仿真修复反馈: 127.0.0.1:6551 /hardware/repair-feedback
+测试场景: power_dispatch
+自动退出诊断数: 1
+等待硬件指标、告警和诊断结果...
+================================================
+
+========== 告警事件 ==========
+
+【触发告警】共 2 个:
+  [YW-power-TMEZD01095cjb_BatteryVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BatteryVoltage
+    消息: 蓄电池电压异常: 18.50V (正常[21.00,29.40]V)
+    指标值: 18.50
+    时间戳: 1744090548
+
+  [YW-power-TMEZD01096cjb_BusVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BusVoltage
+    消息: 母线电压异常: 18.00V (正常[21.00,29.40]V)
+    指标值: 18.00
+    时间戳: 1744090548
+
+==============================
+
+已发送 2 个告警到故障诊断模块
+[perf][health_alert] trace=YW-power-TMEZD01095cjb_BatteryVoltage t_ms=1744090548348 alert=YW-power-TMEZD01095cjb_BatteryVoltage fault=YW-RG-ZD-3
+2025/04/08 05:35:48 [recovery][dispatch] trace=DIAG-20250408053548 plan=RP-003 target=BatteryVoltage step=0 instruction=K50032
+[perf][diagnosis_result] trace=DIAG-20250408053548 t_ms=1744090548354 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=FIRING
+
+========================================================================
+[故障诊断结果 #1] status=FIRING
+========================================================================
+诊断ID:   DIAG-20250408053548
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: [T3-TOP-001 T3-MID-002 T3-MID-001 T3-EVT-001 NOT-T3-EVT-003]
+基本事件: [T3-EVT-001]
+========================================================================
+[perf][health_alert] trace=YW-power-TMEZD01096cjb_BusVoltage t_ms=1744090548348 alert=YW-power-TMEZD01096cjb_BusVoltage fault=YW-RG-ZD-3
+[perf][recovery_plan_start] trace=DIAG-20250408053548 t_ms=1744090548354 plan=RP-003
+2025/04/08 05:35:48 recovery result: target=BatteryVoltage fault=YW-RG-ZD-3 action=RP-003 status=SUCCESS msg=SUCCESS err=
+[perf][recovery_plan_finish] trace=DIAG-20250408053548 t_ms=1744090548365 plan=RP-003 status=SUCCESS error=""
+已发送 2 个告警到故障诊断模块（触发 0 个，恢复 2 个）
+[perf][diagnosis_result] trace=DIAG-20250408053550 t_ms=1744090550348 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=RESOLVED
+
+========================================================================
+[故障诊断结果 #2] status=RESOLVED
+========================================================================
+诊断ID:   DIAG-20250408053550
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: []
+基本事件: []
+========================================================================
+
+========== 场景级性能结果 ==========
+场景: power_dispatch
+P-005 端到端故障修复时间: 2000 ms
+[perf][e2e_recovery_time] scenario=power_dispatch duration_ms=2000 status=CONFIRMED
+诊断准确度: 1/1 (100.00%)
+[perf][diagnosis_accuracy] scenario=power_dispatch correct=1 total=1 accuracy=100.00
+诊断结果: tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 recovery_status=CONFIRMED
+====================================
+PASS: 已输出 2 条诊断结果
+[board-test] run=2 e2e_recovery_time_ms=2000
+[board-test] run=2 diagnosis_accuracy=1/1 100.00%
+[board-test] run=3 publisher_log=/apps/fault_tolerance/logs/board-publisher-power_dispatch-run3.log
+[board-test] run=3 integration_log=/apps/fault_tolerance/logs/integration-power_dispatch-run3.log
+[硬件PubSub] 已连接 127.0.0.1:6551 ("board-hardware-pubsub-scenarios")，订阅URL=/hardware/metrics
+========== 软件容错测试 ==========
+故障树配置: ./fault-diagnosis/configs/fault_trees_multi_template.json
+故障码处置程序映射配置: ./fault-recovery/configs/recovery_plan_mapping_template.json
+硬件PubSub: 127.0.0.1:6551 /hardware/metrics
+仿真修复反馈: 127.0.0.1:6551 /hardware/repair-feedback
+测试场景: power_dispatch
+自动退出诊断数: 1
+等待硬件指标、告警和诊断结果...
+================================================
+
+========== 告警事件 ==========
+
+【触发告警】共 2 个:
+  [YW-power-TMEZD01095cjb_BatteryVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BatteryVoltage
+    消息: 蓄电池电压异常: 18.50V (正常[21.00,29.40]V)
+    指标值: 18.50
+    时间戳: 1744090558
+
+  [YW-power-TMEZD01096cjb_BusVoltage]
+    故障码: YW-RG-ZD-3
+    来源: BusVoltage
+    消息: 母线电压异常: 18.00V (正常[21.00,29.40]V)
+    指标值: 18.00
+    时间戳: 1744090558
+
+==============================
+
+[perf][health_alert] trace=YW-power-TMEZD01095cjb_BatteryVoltage t_ms=1744090558277 alert=YW-power-TMEZD01095cjb_BatteryVoltage fault=YW-RG-ZD-3
+已发送 2 个告警到故障诊断模块
+[perf][diagnosis_result] trace=DIAG-20250408053558 t_ms=1744090558283 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=FIRING
+
+========================================================================
+[故障诊断结果 #1] status=FIRING
+========================================================================
+诊断ID:   DIAG-20250408053558
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: [T3-TOP-001 T3-MID-002 T3-MID-001 T3-EVT-001 NOT-T3-EVT-003]
+基本事件: [T3-EVT-001]
+========================================================================
+[perf][health_alert] trace=YW-power-TMEZD01096cjb_BusVoltage t_ms=1744090558277 alert=YW-power-TMEZD01096cjb_BusVoltage fault=YW-RG-ZD-3
+[perf][recovery_plan_start] trace=DIAG-20250408053558 t_ms=1744090558284 plan=RP-003
+2025/04/08 05:35:58 [recovery][dispatch] trace=DIAG-20250408053558 plan=RP-003 target=BatteryVoltage step=0 instruction=K50032
+2025/04/08 05:35:58 recovery result: target=BatteryVoltage fault=YW-RG-ZD-3 action=RP-003 status=SUCCESS msg=SUCCESS err=
+[perf][recovery_plan_finish] trace=DIAG-20250408053558 t_ms=1744090558292 plan=RP-003 status=SUCCESS error=""
+已发送 2 个告警到故障诊断模块（触发 0 个，恢复 2 个）
+[perf][diagnosis_result] trace=DIAG-20250408053600 t_ms=1744090560277 tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 status=RESOLVED
+
+========================================================================
+[故障诊断结果 #2] status=RESOLVED
+========================================================================
+诊断ID:   DIAG-20250408053600
+故障树ID: TREE-003
+顶层事件: T3-TOP-001 (CJB-RG-ZD-3)
+故障码:   YW-RG-ZD-3
+故障原因: 蓄电池、母线电压遥测异常
+诊断源:   BatteryVoltage
+触发路径: []
+基本事件: []
+========================================================================
+
+========== 场景级性能结果 ==========
+场景: power_dispatch
+P-005 端到端故障修复时间: 2000 ms
+[perf][e2e_recovery_time] scenario=power_dispatch duration_ms=2000 status=CONFIRMED
+诊断准确度: 1/1 (100.00%)
+[perf][diagnosis_accuracy] scenario=power_dispatch correct=1 total=1 accuracy=100.00
+诊断结果: tree=TREE-003 fault=YW-RG-ZD-3 plan=RP-003 recovery_status=CONFIRMED
+====================================
+PASS: 已输出 2 条诊断结果
+[board-test] run=3 e2e_recovery_time_ms=2000
+[board-test] run=3 diagnosis_accuracy=1/1 100.00%
+[board-test] completed scenario=power_dispatch runs=3
+[board-test] e2e_recovery_time_avg_calc=(6001+2000+2000)/3=3333.67 ms
+[board-test] e2e_recovery_time_avg_ms=3333.67
+[board-test] diagnosis_accuracy_total=3/3
+[board-test] diagnosis_accuracy=100.00%

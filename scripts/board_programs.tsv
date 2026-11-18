@@ -1,0 +1,13 @@
+# executable	Go package	guide anchor
+board-fault-runner-sylixos	./cmd/board_fault_runner	board-fault-runner
+board-hardware-pubsub-sylixos	./cmd/board_hardware_pubsub	board-hardware-pubsub
+integration-health-diagnosis-pubsub-sylixos	./cmd/integration_health_diagnosis_pubsub	integration
+repair-container-probe-sylixos	./cmd/repair_container_probe	repair-container-probe
+health-monitor-sylixos	./health-monitor/cmd/monitor	health-monitor
+fault-diagnosis-sylixos	./fault-diagnosis/cmd/diagnosis	fault-diagnosis
+diagnosis-alert-test-sylixos	./fault-diagnosis/cmd/diagnosis_alert_test	diagnosis-alert-test
+configrpc-hub-sylixos	./cmd/configrpc_hub	configrpc-hub
+configrpc-request-sylixos	./cmd/configrpc_request	configrpc-request
+repair-microservice-sylixos	./cmd/repair_microservice	repair-microservice
+repair-target-mock-sylixos	./cmd/repair_target_mock	repair-target-mock
+repair-microservice-test-sylixos	./cmd/repair_microservice_test	repair-microservice-test

@@ -15,7 +15,7 @@ type Loader struct {
 
 // FaultTreeConfig 表示故障树配置文件内容（含顶层版本号）。
 type FaultTreeConfig struct {
-	Version   string              `json:"version"`
+	Version    string              `json:"version"`
 	FaultTrees []*models.FaultTree `json:"fault_trees"`
 }
 
@@ -58,6 +58,12 @@ func (l *Loader) LoadFaultTreeConfig() (*FaultTreeConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件失败: %w", err)
 	}
+	return ParseFaultTreeConfig(data)
+}
+
+// ParseFaultTreeConfig validates an in-memory configuration before activation.
+func ParseFaultTreeConfig(data []byte) (*FaultTreeConfig, error) {
+	l := &Loader{}
 
 	// 先尝试包装对象格式
 	var collection FaultTreeCollection

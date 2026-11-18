@@ -12,18 +12,26 @@ import (
 	"time"
 
 	diagnosisConfig "fault-diagnosis/pkg/config"
+	diagnosisConfigRPC "fault-diagnosis/pkg/configrpc"
 	diagnosisEngine "fault-diagnosis/pkg/engine"
 	diagnosisModels "fault-diagnosis/pkg/models"
 	diagnosisReceiver "fault-diagnosis/pkg/receiver"
 	diagnosisUtils "fault-diagnosis/pkg/utils"
+	recoveryConfigRPC "fault-tolerance/fault-recovery/pkg/configrpc"
 	recovery "fault-tolerance/fault-recovery/pkg/recovery"
+	"fault-tolerance/pkg/confighub"
+	"fault-tolerance/pkg/configsub"
+	"fault-tolerance/pkg/configsync"
+	"fault-tolerance/pkg/runtimeconfig"
 	"go.uber.org/zap"
 	healthBusiness "health-monitor/pkg/business"
+	healthConfigRPC "health-monitor/pkg/configrpc"
 	healthPubSub "health-monitor/pkg/pubsub"
 	healthState "health-monitor/pkg/state"
 )
 
 func main() {
+	configSubscription := configsub.RegisterFlags(flag.CommandLine)
 	diagnosisConfigPath := flag.String("diagnosis-config", "./fault-diagnosis/configs/fault_trees_multi_template.json", "故障树配置文件路径")
 	hardwarePubSubAddr := flag.String("hardware-pubsub-addr", healthPubSub.DefaultAddress, "硬件指标VSOA发布订阅服务地址")
 	hardwarePubSubURL := flag.String("hardware-pubsub-url", healthPubSub.DefaultURL, "硬件指标VSOA发布订阅URL")
@@ -33,10 +41,17 @@ func main() {
 	recoveryPlanConfig := flag.String("recovery-plan-config", "", "故障修复方案配置文件路径，空值使用默认路径")
 	recoveryQueueSize := flag.Int("recovery-queue-size", 200, "故障修复接收/执行队列大小")
 	recoveryDrainTimeout := flag.Duration("recovery-drain-timeout", 15*time.Second, "自动退出前等待故障修复执行的时间")
+	simRepairFeedback := flag.Bool("sim-repair-feedback", true, "容器指令成功后通知硬件仿真发布器刷新测试状态")
+	simRepairFeedbackURL := flag.String("sim-repair-feedback-url", defaultRepairFeedbackURL, "硬件仿真修复反馈RPC URL")
+	simRepairFeedbackTimeout := flag.Duration("sim-repair-feedback-timeout", 500*time.Millisecond, "硬件仿真修复反馈RPC超时时间")
 	timeout := flag.Duration("timeout", 30*time.Second, "测试超时时间，0表示不启用超时")
 	logLevel := flag.String("log-level", "info", "诊断日志级别 (debug/info/warn/error)")
-	scenario := flag.String("scenario", "", "当前测试场景，用于输出 P-001 至 P-005 场景级性能结果")
+	scenario := flag.String("scenario", "", "当前测试场景，用于输出端到端修复时间")
+	planOnly := flag.Bool("plan-only", false, "仅输出匹配的修复计划，不调用修复容器或执行复检")
 	flag.Parse()
+	if *planOnly {
+		*simRepairFeedback = false
+	}
 
 	logger, err := diagnosisUtils.NewLogger(*logLevel)
 	if err != nil {
@@ -54,7 +69,7 @@ func main() {
 		defer timeoutCancel()
 	}
 
-	diagnosis, err := newDiagnosisEngine(*diagnosisConfigPath, logger)
+	diagnosis, err := runtimeconfig.NewDiagnosis(*diagnosisConfigPath, logger)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化故障诊断失败: %v\n", err)
 		os.Exit(1)
@@ -90,12 +105,22 @@ func main() {
 		fmt.Fprintf(os.Stderr, "初始化故障修复方案失败: %v\n", err)
 		os.Exit(1)
 	}
+	var containerClient recovery.ContainerClient = recovery.NewVSOAContainerClientFromEnv()
+	if *simRepairFeedback {
+		containerClient = newRepairFeedbackContainerClient(containerClient, repairFeedbackOptions{
+			Address:  *hardwarePubSubAddr,
+			URL:      *simRepairFeedbackURL,
+			Password: *hardwarePubSubPassword,
+			Timeout:  *simRepairFeedbackTimeout,
+		})
+	}
 	recoverySvc := recovery.NewRecoveryServiceWithHealthMonitorState(
 		recoveryRegistry,
-		recovery.NewVSOAContainerClientFromEnv(),
+		containerClient,
 		stateManager,
 		recovery.NewInMemoryStateManager(),
 		recovery.RecoveryServiceConfig{
+			PlanOnly:     *planOnly,
 			QueueSize:    *recoveryQueueSize,
 			OnPlanStart:  perf.ObserveRecoveryPlanStart,
 			OnPlanFinish: perf.ObserveRecoveryPlanFinish,
@@ -107,14 +132,33 @@ func main() {
 	recoveryReceive.Start(ctx)
 
 	var diagnosisCount int32
-	diagnosis.SetCallback(func(result *diagnosisModels.DiagnosisResult) {
+	var exitScheduled int32
+	diagnosis.SetCallback(func(result *diagnosisModels.DiagnosisResult, alertByBasicEvent map[string]string) {
+		perf.SetAlertByBasicEvent(alertByBasicEvent)
 		count := atomic.AddInt32(&diagnosisCount, 1)
 		perf.ObserveDiagnosis(result)
 		printDiagnosis(result, int(count))
-		if err := recoveryReceive.Submit(convertToRecoveryDiagnosis(result)); err != nil {
+		if *planOnly {
+			event, err := recovery.NormalizeDiagnosisEvent(convertToRecoveryDiagnosis(result, alertByBasicEvent))
+			if err == nil {
+				err = recoverySvc.SubmitNormalized(event)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "输出修复计划失败: %v\n", err)
+			}
+			if *exitAfterDiagnoses > 0 && int(count) >= *exitAfterDiagnoses {
+				cancel()
+			}
+			return
+		}
+		if err := recoveryReceive.Submit(convertToRecoveryDiagnosis(result, alertByBasicEvent)); err != nil {
 			fmt.Fprintf(os.Stderr, "提交故障修复接收层失败: %v\n", err)
 		}
-		if *exitAfterDiagnoses > 0 && int(count) >= *exitAfterDiagnoses {
+		if perf.RecoveryConfirmed() {
+			cancel()
+			return
+		}
+		if *exitAfterDiagnoses > 0 && int(count) >= *exitAfterDiagnoses && atomic.CompareAndSwapInt32(&exitScheduled, 0, 1) {
 			go func() {
 				if *recoveryDrainTimeout > 0 {
 					time.Sleep(*recoveryDrainTimeout)
@@ -126,6 +170,16 @@ func main() {
 
 	dispatcher := healthBusiness.NewDispatcher(stateManager)
 	dispatcher.SetDiagnosisReceiver(diagnosisReceiver.NewReceiverWrapper(alertReceiver))
+
+	configUpdates := confighub.NewConfigHubServerWithServices("",
+		healthConfigRPC.NewRuntimeConfigService(),
+		diagnosisConfigRPC.NewRuntimeConfigServiceWithUpdater(diagnosis),
+		recoveryConfigRPC.NewRuntimeConfigServiceWithUpdater(runtimeconfig.NewRecovery(*recoveryPlanConfig, recoverySvc)),
+	)
+	if err := configsync.StartSubscriptions(ctx, *configSubscription, configUpdates.HandlePublishPayload); err != nil {
+		fmt.Fprintf(os.Stderr, "启动配置订阅失败: %v\n", err)
+		os.Exit(1)
+	}
 
 	pubsubClient := healthPubSub.NewClient(healthPubSub.Option{
 		Address:  *hardwarePubSubAddr,
@@ -139,9 +193,15 @@ func main() {
 	defer pubsubClient.Close()
 
 	fmt.Println("========== 软件容错测试 ==========")
+	if *planOnly {
+		fmt.Println("运行模式: plan-only（只输出计划，未执行修复）")
+	}
 	fmt.Printf("故障树配置: %s\n", *diagnosisConfigPath)
 	fmt.Printf("故障码处置程序映射配置: %s\n", recovery.ResolvePlanConfigPath(*recoveryPlanConfig))
 	fmt.Printf("硬件PubSub: %s %s\n", *hardwarePubSubAddr, *hardwarePubSubURL)
+	if *simRepairFeedback {
+		fmt.Printf("仿真修复反馈: %s %s\n", *hardwarePubSubAddr, *simRepairFeedbackURL)
+	}
 	if strings.TrimSpace(*scenario) != "" {
 		fmt.Printf("测试场景: %s\n", *scenario)
 	}
@@ -166,7 +226,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "FAIL: 诊断结果数量不足，got=%d want=%d\n", atomic.LoadInt32(&diagnosisCount), *exitAfterDiagnoses)
 		os.Exit(1)
 	}
-	perf.PrintSummary()
+	if *planOnly {
+		perf.PrintPlanOnlySummary()
+	} else {
+		perf.PrintSummary()
+	}
 	fmt.Printf("PASS: 已输出 %d 条诊断结果\n", atomic.LoadInt32(&diagnosisCount))
 }
 
@@ -234,7 +298,14 @@ func printDiagnosis(diagnosis *diagnosisModels.DiagnosisResult, index int) {
 	fmt.Println(strings.Repeat("=", 72))
 }
 
-func convertToRecoveryDiagnosis(diagnosis *diagnosisModels.DiagnosisResult) recovery.DiagnosisResult {
+func convertToRecoveryDiagnosis(diagnosis *diagnosisModels.DiagnosisResult, alertByBasicEvent map[string]string) recovery.DiagnosisResult {
+	metadata := make(map[string]interface{}, len(diagnosis.Metadata)+1)
+	for key, value := range diagnosis.Metadata {
+		metadata[key] = value
+	}
+	if alertIDs := alertIDsForBasicEvents(diagnosis.BasicEvents, alertByBasicEvent); len(alertIDs) > 0 {
+		metadata["alert_ids"] = alertIDs
+	}
 	result := recovery.DiagnosisResult{
 		DiagnosisID:  diagnosis.DiagnosisID,
 		FaultTreeID:  diagnosis.FaultTreeID,
@@ -246,7 +317,7 @@ func convertToRecoveryDiagnosis(diagnosis *diagnosisModels.DiagnosisResult) reco
 		Timestamp:    diagnosis.Timestamp,
 		TriggerPath:  diagnosis.TriggerPath,
 		BasicEvents:  diagnosis.BasicEvents,
-		Metadata:     diagnosis.Metadata,
+		Metadata:     metadata,
 	}
 	if result.Metadata == nil {
 		result.Metadata = map[string]interface{}{}
@@ -255,4 +326,18 @@ func convertToRecoveryDiagnosis(diagnosis *diagnosisModels.DiagnosisResult) reco
 		result.Metadata["status"] = recovery.EventStatusFiring
 	}
 	return result
+}
+
+func alertIDsForBasicEvents(basicEvents []string, alertByBasicEvent map[string]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, eventID := range basicEvents {
+		alertID := strings.TrimSpace(alertByBasicEvent[eventID])
+		if alertID == "" || seen[alertID] {
+			continue
+		}
+		seen[alertID] = true
+		out = append(out, alertID)
+	}
+	return out
 }

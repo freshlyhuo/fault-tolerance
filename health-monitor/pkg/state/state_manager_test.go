@@ -50,6 +50,14 @@ func TestStateManager(t *testing.T) {
 		if _, ok := bm.Data.Data.(*model.PowerMetrics); !ok {
 			t.Errorf("业务指标类型不匹配: got %T, want *model.PowerMetrics", bm.Data.Data)
 		}
+
+		snapshot, exists := sm.GetLatestStateSnapshot("power")
+		if !exists {
+			t.Fatal("未找到业务指标快照")
+		}
+		if snapshot.Metric == nil || snapshot.Version == 0 || snapshot.UpdatedAtMs == 0 {
+			t.Fatalf("快照版本信息不完整: %+v", snapshot)
+		}
 	})
 
 	// 测试历史查询
@@ -102,6 +110,45 @@ func TestStateManager(t *testing.T) {
 	})
 }
 
+func TestStateManagerVersionsIncrease(t *testing.T) {
+	sm, err := NewStateManager()
+	if err != nil {
+		t.Fatalf("创建状态管理器失败: %v", err)
+	}
+	defer sm.Close()
+
+	if got := sm.CurrentVersion(); got != 0 {
+		t.Fatalf("initial version mismatch: got=%d", got)
+	}
+
+	if err := sm.UpdateMetric(newBusinessMetric(&model.PowerMetrics{BatteryVoltage: 24.0})); err != nil {
+		t.Fatalf("UpdateMetric power failed: %v", err)
+	}
+	powerSnapshot, exists := sm.GetLatestStateSnapshot("power")
+	if !exists {
+		t.Fatal("missing power snapshot")
+	}
+	if powerSnapshot.Version != 1 || sm.CurrentVersion() != 1 {
+		t.Fatalf("power version mismatch: snapshot=%d current=%d", powerSnapshot.Version, sm.CurrentVersion())
+	}
+
+	if err := sm.UpdateMetric(newBusinessMetric(&model.CommMetrics{ReceiveCmdCount: 1})); err != nil {
+		t.Fatalf("UpdateMetric comm failed: %v", err)
+	}
+	commSnapshot, exists := sm.GetLatestStateSnapshot("comm")
+	if !exists {
+		t.Fatal("missing comm snapshot")
+	}
+	if commSnapshot.Version != 2 || sm.CurrentVersion() != 2 {
+		t.Fatalf("comm version mismatch: snapshot=%d current=%d", commSnapshot.Version, sm.CurrentVersion())
+	}
+
+	powerSnapshot, _ = sm.GetLatestStateSnapshot("power")
+	if powerSnapshot.Version != 1 {
+		t.Fatalf("power version should remain unchanged: got=%d", powerSnapshot.Version)
+	}
+}
+
 func TestCheckAndUpdateAlertStateSkipsInitialResolved(t *testing.T) {
 	sm, err := NewStateManager()
 	if err != nil {
@@ -122,6 +169,16 @@ func TestCheckAndUpdateAlertStateSkipsInitialResolved(t *testing.T) {
 	shouldSend, firing = sm.CheckAndUpdateAlertState("ALERT-A", false)
 	if !shouldSend || firing {
 		t.Fatalf("firing->normal should send resolved, got shouldSend=%v firing=%v", shouldSend, firing)
+	}
+
+	active, exists := sm.GetAlertStateWithExists("ALERT-A")
+	if !exists || active {
+		t.Fatalf("resolved alert state mismatch: active=%v exists=%v", active, exists)
+	}
+
+	_, exists = sm.GetAlertStateWithExists("ALERT-MISSING")
+	if exists {
+		t.Fatal("missing alert should report exists=false")
 	}
 }
 

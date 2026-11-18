@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,8 +118,7 @@ func initializeRecoveryPlanConfigStatus() {
 		if err := validateRecoveryPlanConfigData(string(b)); err != nil {
 			continue
 		}
-		status.CurrentVersion = "BOOTSTRAP"
-		status.CurrentChecksum = formatCRC16Hex(crc16CCITTFalse(b))
+		status = recoveryPlanFileStatus(b)
 		activePath = p
 		break
 	}
@@ -129,8 +129,40 @@ func initializeRecoveryPlanConfigStatus() {
 	recoveryPlanStatusMu.Unlock()
 }
 
+func recoveryPlanFileStatus(raw []byte) RecoveryPlanConfigStatus {
+	var cfg recoveryPlanConfigFile
+	_ = json.Unmarshal(raw, &cfg)
+	version := strings.TrimSpace(cfg.Version)
+	if version == "" {
+		version = "BOOTSTRAP"
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) == nil {
+		raw = compact.Bytes()
+	}
+	return RecoveryPlanConfigStatus{CurrentVersion: version, CurrentChecksum: formatCRC16Hex(crc16CCITTFalse(raw))}
+}
+
 func ensureRecoveryPlanStatusInitialized() {
 	recoveryPlanStatusOnce.Do(initializeRecoveryPlanConfigStatus)
+}
+
+// SetRecoveryPlanConfigPath selects the same file used by the running service.
+func SetRecoveryPlanConfigPath(path string) {
+	ensureRecoveryPlanStatusInitialized()
+	if path = strings.TrimSpace(path); path != "" {
+		var status *RecoveryPlanConfigStatus
+		if raw, err := os.ReadFile(path); err == nil && validateRecoveryPlanConfigData(string(raw)) == nil {
+			s := recoveryPlanFileStatus(raw)
+			status = &s
+		}
+		recoveryPlanStatusMu.Lock()
+		if path != recoveryPlanConfigPath && status != nil {
+			recoveryPlanStatus = *status
+		}
+		recoveryPlanConfigPath = path
+		recoveryPlanStatusMu.Unlock()
+	}
 }
 
 func resolveRecoveryPlanWritePath() string {

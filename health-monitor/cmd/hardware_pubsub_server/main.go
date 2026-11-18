@@ -101,9 +101,9 @@ func momentumWheelPayload(seq uint32) payload {
 		Timestamp: time.Now().Unix(),
 		Values: map[string]interface{}{
 			"SendCmd_K53029":                           1,
-			"WheelSpeedX":                              speedX,
-			"WheelSpeedY":                              100,
-			"WheelSpeedZ":                              100,
+			"TMEGNC2029_WheelSpeedX":                              speedX,
+			"TMEGNC2030_WheelSpeedY":                              100,
+			"TMEGNC2031_WheelSpeedZ":                              100,
 			"MomentumWheel_No_telemetry_count":         seq / 7,
 			"TMEZD01013_CheckErrorCount":               seq / 11,
 			"TMEZD01014_FrameHeaderErrorCount":         0,

@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,18 +15,37 @@ type StateChecker interface {
 	CheckBoolean(ctx context.Context, metricName string) (bool, bool, error)
 }
 
+type FreshStateChecker interface {
+	CurrentVersion(ctx context.Context) (uint64, error)
+	CheckBooleanSince(ctx context.Context, metricName string, minVersion uint64) (bool, bool, uint64, error)
+}
+
+type FaultActiveChecker interface {
+	CheckFaultActive(ctx context.Context, ev NormalizedEvent) (bool, bool, error)
+}
+
+type FreshFaultChecker interface {
+	CurrentFaultVersion(context.Context) (uint64, error)
+	CheckFaultSince(context.Context, NormalizedEvent, uint64) (active bool, fresh bool, err error)
+}
+
 type RecoveryServiceConfig struct {
-	QueueSize    int
-	OnPlanStart  func(RecoveryPlanEvent)
-	OnPlanFinish func(RecoveryPlanEvent)
+	PlanOnly             bool
+	QueueSize            int
+	FreshRecheckTimeout  time.Duration
+	FreshRecheckInterval time.Duration
+	OnPlanStart          func(RecoveryPlanEvent)
+	OnPlanFinish         func(RecoveryPlanEvent)
 }
 
 type RecoveryService struct {
-	registry *PlanRegistry
-	client   ContainerClient
-	checker  StateChecker
-	faults   *faultStatusTracker
-	sm       StateManager
+	planOnly   bool
+	registry   *PlanRegistry
+	registryMu sync.RWMutex
+	client     ContainerClient
+	checker    StateChecker
+	faults     *faultStatusTracker
+	sm         StateManager
 
 	queue chan *recoveryTask
 
@@ -35,9 +55,13 @@ type RecoveryService struct {
 
 	onPlanStart  func(RecoveryPlanEvent)
 	onPlanFinish func(RecoveryPlanEvent)
+
+	freshRecheckTimeout  time.Duration
+	freshRecheckInterval time.Duration
 }
 
 var errRecoveryPlanComplete = errors.New("recovery plan complete")
+var errRecoveryEffectUnconfirmed = errors.New("microservice actions completed; recovery awaits telemetry confirmation")
 
 type RecoveryPlanEvent struct {
 	TraceID     string
@@ -57,6 +81,16 @@ type recoveryTask struct {
 	cancel context.CancelFunc
 }
 
+type planExecutionState struct {
+	hasDispatch        bool
+	recheckMinVersion  uint64
+	freshFaultRequired bool
+	faultMinVersion    uint64
+	faultBaselineSet   bool
+	effectUnconfirmed  bool
+	effectConfirmed    bool
+}
+
 func NewRecoveryService(registry *PlanRegistry, client ContainerClient, checker StateChecker, sm StateManager, cfg RecoveryServiceConfig) *RecoveryService {
 	qsize := cfg.QueueSize
 	if qsize <= 0 {
@@ -65,7 +99,16 @@ func NewRecoveryService(registry *PlanRegistry, client ContainerClient, checker 
 	if sm == nil {
 		sm = NewInMemoryStateManager()
 	}
+	freshRecheckTimeout := cfg.FreshRecheckTimeout
+	if freshRecheckTimeout <= 0 {
+		freshRecheckTimeout = 5 * time.Second
+	}
+	freshRecheckInterval := cfg.FreshRecheckInterval
+	if freshRecheckInterval <= 0 {
+		freshRecheckInterval = 100 * time.Millisecond
+	}
 	return &RecoveryService{
+		planOnly: cfg.PlanOnly,
 		registry: registry,
 		client:   client,
 		checker:  checker,
@@ -77,6 +120,9 @@ func NewRecoveryService(registry *PlanRegistry, client ContainerClient, checker 
 
 		onPlanStart:  cfg.OnPlanStart,
 		onPlanFinish: cfg.OnPlanFinish,
+
+		freshRecheckTimeout:  freshRecheckTimeout,
+		freshRecheckInterval: freshRecheckInterval,
 	}
 }
 
@@ -97,6 +143,14 @@ func (s *RecoveryService) ReceiveConfig(queueSize int) ReceiveConfig {
 			}
 		},
 	}
+}
+
+// ReplacePlanRegistry affects future submissions. Already queued and running
+// tasks retain the plan snapshot selected when they were submitted.
+func (s *RecoveryService) ReplacePlanRegistry(registry *PlanRegistry) {
+	s.registryMu.Lock()
+	s.registry = registry
+	s.registryMu.Unlock()
 }
 
 func (s *RecoveryService) Start(ctx context.Context) {
@@ -132,16 +186,35 @@ func (s *RecoveryService) SubmitNormalized(ev NormalizedEvent) error {
 	if ev.Status != EventStatusFiring {
 		return fmt.Errorf("unsupported event status: %s", ev.Status)
 	}
+	// 分支切换只取消旧计划，不将仍然存在的顶层故障标记为恢复。
+	if oldPlans := recoveryPlanIDsFromMetadata(map[string]interface{}{
+		"recovery_plan_ids": ev.Metadata["superseded_recovery_plan_ids"],
+	}); len(oldPlans) > 0 {
+		oldEvent := ev
+		oldEvent.Metadata = map[string]interface{}{"recovery_plan_ids": oldPlans}
+		s.cancelMatching(oldEvent)
+	}
 
 	planIDs := recoveryPlanIDsFromMetadata(ev.Metadata)
 	if len(planIDs) == 0 {
 		return s.report(ev, "", ResultNoAction, "NO_ACTION", "diagnosis has no recovery_plan_id")
 	}
 
+	s.registryMu.RLock()
+	registry := s.registry
+	s.registryMu.RUnlock()
 	for _, planID := range planIDs {
-		plan, ok := s.registry.Get(planID)
+		plan, ok := registry.Get(planID)
 		if !ok {
 			_ = s.report(ev, planID, ResultNoAction, "PLAN_NOT_FOUND", "recovery plan not found")
+			continue
+		}
+		if s.planOnly {
+			body, err := json.Marshal(plan)
+			if err != nil {
+				return err
+			}
+			log.Printf("[recovery][plan-only] trace=%s target=%s fault=%s executed=false plan=%s", ev.TraceID, ev.TargetID, ev.FaultCode, body)
 			continue
 		}
 		if len(plan.InstructionIDs) == 0 {
@@ -222,12 +295,6 @@ func (s *RecoveryService) runTask(task *recoveryTask) {
 		return
 	}
 
-	started := nowUnix()
-	status := ResultSuccess
-	message := "SUCCESS"
-	errText := ""
-	s.notifyPlanStart(task.event, task.plan.PlanID)
-
 	ctx := task.ctx
 	if timeout := task.plan.Timeout(); timeout > 0 {
 		var cancel context.CancelFunc
@@ -235,8 +302,26 @@ func (s *RecoveryService) runTask(task *recoveryTask) {
 		defer cancel()
 	}
 
+	if active, checked, err := s.currentFaultActive(ctx, task.event); err != nil {
+		log.Printf("[recovery][current-check] trace=%s plan=%s target=%s check failed: %v", task.event.TraceID, task.plan.PlanID, task.event.TargetID, err)
+	} else if checked && !active {
+		log.Printf("[recovery][current-check] trace=%s plan=%s target=%s status=SKIP_CURRENT_RESOLVED", task.event.TraceID, task.plan.PlanID, task.event.TargetID)
+		s.reportPlanResult(task.event, task.plan.PlanID, ResultNoAction, "FAULT_ALREADY_RESOLVED", "current fault is no longer active; skip recovery action", nowUnix())
+		s.notifyPlanFinish(task.event, task.plan.PlanID, ResultNoAction, "")
+		return
+	}
+
+	started := nowUnix()
+	status := ResultSuccess
+	message := "SUCCESS"
+	errText := ""
+	s.notifyPlanStart(task.event, task.plan.PlanID)
+
 	if err := s.executePlan(ctx, task.event, task.plan); err != nil {
-		if ctx.Err() != nil || task.ctx.Err() != nil {
+		if errors.Is(err, errRecoveryEffectUnconfirmed) {
+			status = ResultUnconfirmed
+			message = "DISPATCHED_AWAITING_TELEMETRY"
+		} else if ctx.Err() != nil || task.ctx.Err() != nil {
 			status = ResultCanceled
 			message = "CANCELED"
 			errText = err.Error()
@@ -247,41 +332,64 @@ func (s *RecoveryService) runTask(task *recoveryTask) {
 		}
 	}
 
-	result := RecoveryResult{
-		TargetID:   task.event.TargetID,
-		FaultCode:  task.event.FaultCode,
-		Action:     task.plan.PlanID,
-		Status:     status,
-		Message:    message,
-		StartedAt:  started,
-		FinishedAt: nowUnix(),
-		Error:      errText,
-	}
-	_ = s.sm.ReportResult(result)
+	s.reportPlanResult(task.event, task.plan.PlanID, status, message, errText, started)
 	s.notifyPlanFinish(task.event, task.plan.PlanID, status, errText)
 	if status == ResultFailed {
 		log.Printf("[recovery][plan] plan=%s trace=%s target=%s status=RETRY_EXHAUSTED err=%s", task.plan.PlanID, task.event.TraceID, task.event.TargetID, errText)
 	}
 }
 
+func (s *RecoveryService) currentFaultActive(ctx context.Context, ev NormalizedEvent) (bool, bool, error) {
+	if s == nil || s.checker == nil {
+		return false, false, nil
+	}
+	checker, ok := s.checker.(FaultActiveChecker)
+	if !ok {
+		return false, false, nil
+	}
+	return checker.CheckFaultActive(ctx, ev)
+}
+
+func (s *RecoveryService) reportPlanResult(ev NormalizedEvent, planID, status, message, errText string, startedAt int64) {
+	result := RecoveryResult{
+		TargetID:   ev.TargetID,
+		FaultCode:  ev.FaultCode,
+		Action:     planID,
+		Status:     status,
+		Message:    message,
+		StartedAt:  startedAt,
+		FinishedAt: nowUnix(),
+		Error:      errText,
+	}
+	_ = s.sm.ReportResult(result)
+}
+
 func (s *RecoveryService) executePlan(ctx context.Context, ev NormalizedEvent, plan RecoveryPlan) error {
+	execState := &planExecutionState{freshFaultRequired: plan.PlanID == "RP-015" || plan.PlanID == "RP-023" || plan.PlanID == "RP-027" || plan.HasFinalVerification()}
 	for idx, instructionID := range plan.InstructionIDs {
 		instructionID = strings.TrimSpace(instructionID)
 		if instructionID == "" {
 			continue
 		}
-		if err := s.executeWithRetry(ctx, ev, plan, idx, instructionID); err != nil {
+		if err := s.executeWithRetry(ctx, ev, plan, idx, instructionID, execState); err != nil {
 			if errors.Is(err, errRecoveryPlanComplete) {
 				log.Printf("[recovery][plan] plan=%s trace=%s target=%s status=RECHECK_CLEAR", plan.PlanID, ev.TraceID, ev.TargetID)
 				return nil
 			}
 			return err
 		}
+		if strings.HasPrefix(instructionID, "CTRL_VERIFY_") {
+			execState.effectConfirmed = true
+		}
+	}
+	if execState.effectUnconfirmed && !execState.effectConfirmed {
+		return errRecoveryEffectUnconfirmed
 	}
 	return nil
 }
 
-func (s *RecoveryService) executeWithRetry(ctx context.Context, ev NormalizedEvent, plan RecoveryPlan, idx int, instructionID string) error {
+func (s *RecoveryService) executeWithRetry(ctx context.Context, ev NormalizedEvent, plan RecoveryPlan, idx int, instructionID string, execState *planExecutionState) error {
+	ctx = instructionContext(ctx, ev, plan.PlanID, idx)
 	var lastErr error
 	for attempt := 0; attempt <= plan.MaxRetries; attempt++ {
 		if attempt > 0 {
@@ -293,15 +401,23 @@ func (s *RecoveryService) executeWithRetry(ctx context.Context, ev NormalizedEve
 		}
 
 		if strings.HasPrefix(instructionID, "CTRL_") {
-			lastErr = s.executeControl(ctx, ev, instructionID)
+			lastErr = s.executeControl(ctx, ev, instructionID, execState)
 		} else {
-			lastErr = s.dispatchInstruction(ctx, ev, plan, idx, instructionID)
+			lastErr = s.dispatchInstruction(ctx, ev, plan, idx, instructionID, execState)
 		}
 		if errors.Is(lastErr, errRecoveryPlanComplete) {
 			return lastErr
 		}
+		// 新遥测复检超时或未知时终止计划，不重试后继续危险处置。
+		if strings.HasPrefix(instructionID, "CTRL_VERIFY_") || (instructionID == "CTRL_RECHECK_error" && execState != nil && execState.freshFaultRequired) {
+			return lastErr
+		}
 		if lastErr == nil {
 			return nil
+		}
+		var retryPolicy interface{ Retryable() bool }
+		if errors.As(lastErr, &retryPolicy) && !retryPolicy.Retryable() {
+			return lastErr
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -310,16 +426,38 @@ func (s *RecoveryService) executeWithRetry(ctx context.Context, ev NormalizedEve
 	return fmt.Errorf("instruction %s failed after %d retries: %w", instructionID, plan.MaxRetries, lastErr)
 }
 
-func (s *RecoveryService) dispatchInstruction(ctx context.Context, ev NormalizedEvent, plan RecoveryPlan, idx int, instructionID string) error {
+func (s *RecoveryService) dispatchInstruction(ctx context.Context, ev NormalizedEvent, plan RecoveryPlan, idx int, instructionID string, execState *planExecutionState) error {
 	if s.client == nil {
 		return fmt.Errorf("repair container client is nil")
 	}
+	if execState != nil {
+		execState.hasDispatch = true
+		execState.recheckMinVersion = s.currentStateVersion(ctx)
+	}
 	log.Printf("[recovery][dispatch] trace=%s plan=%s target=%s step=%d instruction=%s", ev.TraceID, plan.PlanID, ev.TargetID, idx, instructionID)
-	_, err := s.client.Dispatch(ctx, instructionID, map[string]float64{})
+	response, err := s.client.Dispatch(ctx, instructionID, map[string]float64{})
+	if err == nil && execState != nil && response.Executor == "microservice" && response.EffectStatus != "CONFIRMED" {
+		execState.effectUnconfirmed = true
+		execState.effectConfirmed = false
+	}
+	if err == nil && execState != nil && execState.freshFaultRequired {
+		checker, ok := s.checker.(FreshFaultChecker)
+		execState.faultBaselineSet = false
+		if ok {
+			version, versionErr := checker.CurrentFaultVersion(ctx)
+			if versionErr == nil {
+				execState.faultMinVersion = version
+				execState.faultBaselineSet = true
+			}
+		}
+	}
 	return err
 }
 
-func (s *RecoveryService) executeControl(ctx context.Context, ev NormalizedEvent, instructionID string) error {
+func (s *RecoveryService) executeControl(ctx context.Context, ev NormalizedEvent, instructionID string, execState *planExecutionState) error {
+	if strings.HasPrefix(instructionID, "CTRL_VERIFY_") {
+		return s.verifyTarget(ctx, ev, instructionID, execState)
+	}
 	if strings.HasPrefix(instructionID, "CTRL_WAIT_") && strings.HasSuffix(instructionID, "ms") {
 		raw := strings.TrimSuffix(strings.TrimPrefix(instructionID, "CTRL_WAIT_"), "ms")
 		var ms int
@@ -331,6 +469,9 @@ func (s *RecoveryService) executeControl(ctx context.Context, ev NormalizedEvent
 
 	if strings.HasPrefix(instructionID, "CTRL_RECHECK_") {
 		if instructionID == "CTRL_RECHECK_error" {
+			if execState != nil && execState.freshFaultRequired {
+				return s.recheckFreshFault(ctx, ev, execState)
+			}
 			active := s.faults.IsActive(ev)
 			log.Printf("[recovery][control] recheck fault trace=%s tree=%s top=%s fault=%s target=%s active=%v",
 				ev.TraceID, ev.FaultTreeID, ev.TopEventID, ev.FaultCode, ev.TargetID, active)
@@ -352,7 +493,7 @@ func (s *RecoveryService) executeControl(ctx context.Context, ev NormalizedEvent
 		if s.checker == nil {
 			return fmt.Errorf("state checker is nil for %s", instructionID)
 		}
-		actual, exists, err := s.checker.CheckBoolean(ctx, metricName)
+		actual, exists, err := s.checkBooleanForRecheck(ctx, metricName, execState)
 		if err != nil {
 			return err
 		}
@@ -366,6 +507,54 @@ func (s *RecoveryService) executeControl(ctx context.Context, ev NormalizedEvent
 	}
 
 	return fmt.Errorf("unsupported control instruction: %s", instructionID)
+}
+
+func (s *RecoveryService) currentStateVersion(ctx context.Context) uint64 {
+	checker, ok := s.checker.(FreshStateChecker)
+	if !ok {
+		return 0
+	}
+	version, err := checker.CurrentVersion(ctx)
+	if err != nil {
+		log.Printf("[recovery][control] read health state version failed: %v", err)
+		return 0
+	}
+	return version
+}
+
+func (s *RecoveryService) checkBooleanForRecheck(ctx context.Context, metricName string, execState *planExecutionState) (bool, bool, error) {
+	minVersion := uint64(0)
+	if execState != nil {
+		minVersion = execState.recheckMinVersion
+	}
+	checker, ok := s.checker.(FreshStateChecker)
+	if !ok || execState == nil || !execState.hasDispatch {
+		return s.checker.CheckBoolean(ctx, metricName)
+	}
+
+	timer := time.NewTimer(s.freshRecheckTimeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(s.freshRecheckInterval)
+	defer ticker.Stop()
+
+	for {
+		actual, exists, version, err := checker.CheckBooleanSince(ctx, metricName, minVersion)
+		if err != nil {
+			return false, exists, err
+		}
+		if exists {
+			log.Printf("[recovery][control] recheck fresh state metric=%s version=%d min_version=%d", metricName, version, minVersion)
+			return actual, true, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		case <-timer.C:
+			return false, false, fmt.Errorf("state metric %s has no fresh value after version %d", metricName, minVersion)
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *RecoveryService) cancelMatching(ev NormalizedEvent) {
@@ -390,6 +579,10 @@ func (s *RecoveryService) cancelMatching(ev NormalizedEvent) {
 	}
 	for _, task := range s.active {
 		if task.matchesResolved(ev, planSet) {
+			if task.plan.HasFinalVerification() {
+				// 顶层恢复不替代目标复检，等待相关新判定后再报告成功。
+				continue
+			}
 			if task.plan.HasLegacyErrorRecheck() {
 				log.Printf("[recovery][control] plan=%s trace=%s keeps running until CTRL_RECHECK_error", task.plan.PlanID, task.event.TraceID)
 				continue

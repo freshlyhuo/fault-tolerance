@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"fault-tolerance/pkg/confighub"
+	"fault-tolerance/pkg/configsub"
+	"fault-tolerance/pkg/configsync"
 	"health-monitor/pkg/business"
 	"health-monitor/pkg/configrpc"
 	"health-monitor/pkg/pubsub"
@@ -17,6 +19,7 @@ import (
 )
 
 func main() {
+	configSubscription := configsub.RegisterFlags(flag.CommandLine)
 	// 命令行参数
 	enableConfigRPC := flag.Bool("enable-config-rpc", true, "是否启用VSOA配置RPC服务")
 	configRPCAddr := flag.String("config-rpc-addr", "127.0.0.1:3001", "VSOA配置RPC服务监听地址")
@@ -50,6 +53,11 @@ func main() {
 		os.Exit(1)
 	}
 	defer sm.Close()
+	configUpdates := confighub.NewConfigHubServerWithServices("", configrpc.NewRuntimeConfigService(), nil, nil)
+	if err := configsync.StartSubscriptions(ctx, *configSubscription, configUpdates.HandlePublishPayload, configrpc.DefaultModuleName); err != nil {
+		fmt.Printf("配置订阅启动失败: %v\n", err)
+		os.Exit(1)
+	}
 
 	// 1. 启动配置RPC服务。硬件指标采集改由发布订阅链路接入，不再注册旧RPC采样路由。
 	var hubRPC *confighub.ConfigHubServer

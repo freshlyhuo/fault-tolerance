@@ -1,5 +1,7 @@
 # 项目文件全量清单 (fault-tolerance)
 
+> 本文其余源码说明保留历史架构记录，其中 ECSM、HTTP、etcd 等内容未随当前代码更新。当前可执行文件以 [发布清单](scripts/board_programs.tsv) 和 [上板运行指南](docs/BOARD_EXECUTABLES.md) 为准。
+
 > 智能化卫星容错系统 — **监测→诊断→修复** 闭环
 >
 > Go 1.25.0 · 目标平台 SylixOS ARM64 · 3 个子模块 (health-monitor / fault-diagnosis / fault-recovery)
@@ -96,7 +98,7 @@
 | `README_DEPLOY.md` | 文档 | 部署说明 |
 | `INTEGRATION.md` | 文档 | 集成说明 |
 | `TREND_SUMMARY.md` | 文档 | 趋势分析功能总结 |
-| `build/health-monitor-sylixos` | 构建产物 | 编译后的 SylixOS 二进制 |
+| `build/board_fault_tolerance/health-monitor-sylixos` | 构建产物 | 当前健康监测二进制，统一脚本生成 |
 
 ### 4.2 cmd/
 
@@ -302,13 +304,15 @@
 
 ## 7. build/ — 编译产物
 
-| 文件 | 分类 | 说明 |
-|------|------|------|
-| `build/health-monitor-sylixos` | 构建产物 | SylixOS ARM64 二进制 |
-| `build/integration-test` | 构建产物 | 集成测试二进制 |
-| `build/test` | 构建产物 | 测试二进制 |
-| `fault-diagnosis/build/fault-diagnosis-sylixos` | 构建产物 | SylixOS ARM64 二进制 |
-| `health-monitor/build/health-monitor-sylixos` | 构建产物 | SylixOS ARM64 二进制 |
+| 目录或文件 | 用途 |
+| --- | --- |
+| `build/board_fault_tolerance/` | 当前 12 个 SylixOS ARM64 程序、配置、离线指南和校验和 |
+| `build/repair_microservice/` | 生产微服务修复镜像及配套客户端 |
+| `build/repair_microservice_test/` | 修复测试镜像、模拟目标镜像及测试驱动 |
+| `build/repair_microservice_test_host/run.*/` | 主机测试报告、日志、运行配置和去重记录；不用于上板 |
+| `build/board_overlay/` | 自动生成的工具链适配文件及哈希 |
+
+旧的根目录程序、`build/test`、`build/integration-test` 和子模块二进制已清理。替代关系见 [清理记录](docs/EXECUTABLE_CLEANUP.md)，逐程序运行命令见 [上板指南](docs/BOARD_EXECUTABLES.md)。
 
 ---
 

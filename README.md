@@ -8,6 +8,8 @@
 
 项目依赖 SylixOS ARM64 目标环境运行板上测试程序，故障修复指令通过修复容器的 VSOA 接口下发。
 
+当前保留 12 个上板程序，统一构建目录为 `build/board_fault_tolerance/`。逐个程序的用途、配置、启动和验收命令见 [可执行文件与上板运行指南](docs/BOARD_EXECUTABLES.md)，历史产物清理记录见 [清理清单](docs/EXECUTABLE_CLEANUP.md)。
+
 ## 模块组成
 
 - `health-monitor`：通过 VSOA Pub/Sub 接收硬件遥测，写入内存状态，并按阈值生成告警。
@@ -15,15 +17,19 @@
 - `fault-recovery`：加载故障码到修复方案的映射，按诊断结果执行修复动作。
 - `cmd/board_hardware_pubsub`：板上硬件遥测场景发布器。
 - `cmd/integration_health_diagnosis_pubsub`：监测、诊断、修复闭环集成测试程序。
+- `cmd/board_fault_runner`：板上闭环测试运行器，不依赖 `.sh` 脚本，负责拉起发布器和集成程序并统计平均端到端修复时间。
 - `cmd/repair_container_probe`：修复容器 VSOA 接口自检工具。
 
 ## 关键配置
+
+阈值、故障树和修复策略按配置发布映射表分别使用 ID `0x0F`、`0x10`、`0x11`，订阅 `/configCenter/server/fault_tolerance/` 下对应模块主题，并在启动和重连后通过 SET `/configCenter_server/rec_microservice` 检查配置一致性。发布消息当前只要求 `checksum` 和 `config_data`，暂不要求消息版本号。配置消息、RPC 请求响应样例、启动参数与更新生效范围见 [动态服务配置订阅](docs/CONFIG_SERVICE_SUBSCRIPTION.md)。
 
 | 配置 | 路径 | 说明 |
 |------|------|------|
 | 告警阈值 | `health-monitor/pkg/config/thresholds.json` | 健康监测阈值，板上包会复制为 `thresholds.json` |
 | 故障树 | `fault-diagnosis/configs/fault_trees_multi_template.json` | 告警到故障码的诊断规则 |
 | 修复方案 | `fault-recovery/configs/recovery_plan_mapping_template.json` | 故障码到修复指令的映射 |
+| 采样周期 | `docs/sampling.md` | 板上仿真发布器按该文件中的指标周期发布测试指标 |
 
 常用环境变量：
 
@@ -34,6 +40,7 @@
 | `FR_REPAIR_CONTAINER_PASSWORD` | 空 | 修复容器 VSOA 密码 |
 | `FR_REPAIR_CONTAINER_TIMEOUT_MS` | `10000` | 修复容器调用超时时间 |
 | `FR_RECOVERY_PLAN_CONFIG` | `./fault-recovery/configs/recovery_plan_mapping_template.json` | 修复方案配置文件 |
+| `BOARD_SAMPLING_CONFIG` | `./docs/sampling.md` | 板上仿真采样周期文件 |
 
 ## 板上部署
 
@@ -51,74 +58,39 @@ scripts/build_board_test.sh
 build/board_fault_tolerance
 ```
 
-将该目录整体放到板上 `/apps/fault_tolerance`。目录内包含：
+将该目录整体放到板上 `/apps/fault_tolerance`。目录内包含以下闭环程序和配置，完整的 12 程序清单见 [上板运行指南](docs/BOARD_EXECUTABLES.md)：
 
 - `integration-health-diagnosis-pubsub-sylixos`
 - `board-hardware-pubsub-sylixos`
+- `board-fault-runner-sylixos`
 - `repair-container-probe-sylixos`
 - `fault-diagnosis/configs/fault_trees_multi_template.json`
 - `fault-recovery/configs/recovery_plan_mapping_template.json`
+- `docs/sampling.md`
 - `thresholds.json`
 - `scripts/run_board_fault_scenario.sh`
 
-### 方式 B：手动构建和上板
+### 上传与运行
 
-如果脚本在当前环境不可执行，可在仓库根目录手动编译三个板上程序：
+构建脚本按 `scripts/board_programs.tsv` 编译全部 12 个程序，使用与修复镜像相同的 SylixOS ARM64 板卡适配。若脚本没有执行权限，使用 `sh scripts/build_board_test.sh`。工具链可通过 `GO_BIN` 指定。
 
-```sh
-mkdir -p build
-
-GOCACHE=/tmp/go-build GOOS=sylixos GOARCH=arm64 go build -ldflags="-s -w" \
-  -o build/integration-health-diagnosis-pubsub-sylixos \
-  ./cmd/integration_health_diagnosis_pubsub
-
-GOCACHE=/tmp/go-build GOOS=sylixos GOARCH=arm64 go build -ldflags="-s -w" \
-  -o build/board-hardware-pubsub-sylixos \
-  ./cmd/board_hardware_pubsub
-
-GOCACHE=/tmp/go-build GOOS=sylixos GOARCH=arm64 go build -ldflags="-s -w" \
-  -o build/repair-container-probe-sylixos \
-  ./cmd/repair_container_probe
-```
-
-在板上创建目录：
+将整个 `build/board_fault_tolerance/` 上传到板上 `/apps/fault_tolerance/`，保持配置文件的相对路径。支持 SCP 的板卡可参考：
 
 ```sh
-mkdir -p /apps/fault_tolerance/fault-diagnosis/configs
-mkdir -p /apps/fault_tolerance/fault-recovery/configs
-mkdir -p /apps/fault_tolerance/logs
+scp -r build/board_fault_tolerance/. root@板卡IP:/apps/fault_tolerance/
 ```
 
-把以下文件放到板上对应路径：
-
-| 本地文件 | 板上路径 |
-|----------|----------|
-| `build/integration-health-diagnosis-pubsub-sylixos` | `/apps/fault_tolerance/integration-health-diagnosis-pubsub-sylixos` |
-| `build/board-hardware-pubsub-sylixos` | `/apps/fault_tolerance/board-hardware-pubsub-sylixos` |
-| `build/repair-container-probe-sylixos` | `/apps/fault_tolerance/repair-container-probe-sylixos` |
-| `fault-diagnosis/configs/fault_trees_multi_template.json` | `/apps/fault_tolerance/fault-diagnosis/configs/fault_trees_multi_template.json` |
-| `fault-recovery/configs/recovery_plan_mapping_template.json` | `/apps/fault_tolerance/fault-recovery/configs/recovery_plan_mapping_template.json` |
-| `health-monitor/pkg/config/thresholds.json` | `/apps/fault_tolerance/thresholds.json` |
-
-如果板上支持 `scp`，可参考：
-
-```sh
-scp build/integration-health-diagnosis-pubsub-sylixos root@板卡IP:/apps/fault_tolerance/
-scp build/board-hardware-pubsub-sylixos root@板卡IP:/apps/fault_tolerance/
-scp build/repair-container-probe-sylixos root@板卡IP:/apps/fault_tolerance/
-scp fault-diagnosis/configs/fault_trees_multi_template.json root@板卡IP:/apps/fault_tolerance/fault-diagnosis/configs/
-scp fault-recovery/configs/recovery_plan_mapping_template.json root@板卡IP:/apps/fault_tolerance/fault-recovery/configs/
-scp health-monitor/pkg/config/thresholds.json root@板卡IP:/apps/fault_tolerance/thresholds.json
-```
-
-上板后赋予执行权限：
+上板后：
 
 ```sh
 cd /apps/fault_tolerance
-chmod +x integration-health-diagnosis-pubsub-sylixos
-chmod +x board-hardware-pubsub-sylixos
-chmod +x repair-container-probe-sylixos
+chmod 755 *-sylixos
+mkdir -p logs repair-test
+export HM_THRESHOLD_CONFIG=/apps/fault_tolerance/thresholds.json
+./board-fault-runner-sylixos -plan-only -runs 1 s-001
 ```
+
+包内 `BOARD_EXECUTABLES.md` 提供全部程序的离线指南，`SHA256SUMS` 用于核对二进制。配置管理、独立模块调试和修复微服务测试均有单独运行说明；上面的计划模式只输出修复计划。
 
 ## 运行闭环场景
 
@@ -134,13 +106,25 @@ cd /apps/fault_tolerance
 export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4551
 ```
 
-运行单个场景：
+推荐直接使用板上运行器执行单个场景，不依赖 `.sh` 脚本。默认同一场景运行 3 次，并输出端到端修复时间平均值、平均值计算式和诊断准确度：
 
 ```sh
-scripts/run_board_fault_scenario.sh power_dispatch
+./board-fault-runner-sylixos s-001
 ```
 
-脚本会启动硬件遥测发布器，并运行集成程序完成健康监测、故障诊断和故障修复。日志输出到：
+指定运行次数：
+
+```sh
+./board-fault-runner-sylixos -runs 5 s-001
+```
+
+如果板上可以运行 `.sh`，也可以使用兼容脚本：
+
+```sh
+scripts/run_board_fault_scenario.sh s-001
+```
+
+运行器或脚本会启动硬件遥测发布器，并运行集成程序完成健康监测、故障诊断和故障修复。日志输出到：
 
 ```text
 /apps/fault_tolerance/logs
@@ -152,13 +136,33 @@ scripts/run_board_fault_scenario.sh power_dispatch
 ./board-hardware-pubsub-sylixos -list
 ```
 
+当前只保留以下 10 个板上闭环测试场景。场景数据只触发目标故障树中满足对应修复计划要求的子树告警，其他指标保持正常；通信类场景的正确计数继续增长，非目标错误计数保持不增长。
+
+| 场景 | 故障 | 诊断 | 修复计划 |
+|------|------|------|----------|
+| `s-001` | 蓄电池电压异常 | `TREE-003` | `RP-003` |
+| `s-002` | AD模块异常 | `TREE-003` | `RP-004` |
+| `s-003` | 热控开关打开异常 | `TREE-005` | `RP-008` |
+| `s-004` | CAN指令接收异常 | `TREE-002` | `RP-002` |
+| `s-005` | 故障计数异常 | `TREE-012` | `RP-015` |
+| `s-006` | GNSS遥测异常 | `TREE-018` | `RP-023` |
+| `s-007` | 陀螺仪遥测异常 | `TREE-020` | `RP-024` |
+| `s-008` | MEMS遥测异常 | `TREE-022` | `RP-025` |
+| `s-009` | 星敏遥测异常 | `TREE-024` | `RP-026` |
+| `s-010` | 动量轮转速异常 | `TREE-026` | `RP-029` |
+
+`s-005` 至 `s-010` 涉及分钟级采样指标或重检链路，运行器和兼容脚本默认自动将测试超时提升到 `240s`，修复结果等待时间提升到 `90s`。如果命令行或环境变量显式指定了 `-timeout` / `TEST_TIMEOUT`、`-recovery-drain-timeout` / `RECOVERY_DRAIN_TIMEOUT`，则以显式配置为准。
+
 常用运行参数：
 
 ```sh
-PUBSUB_ADDR=127.0.0.1:6551 scripts/run_board_fault_scenario.sh comm_telemetry_fault
-RECOVERY_DRAIN_TIMEOUT=60s TEST_TIMEOUT=180s scripts/run_board_fault_scenario.sh momentum_recheck_fail
-FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4551 scripts/run_board_fault_scenario.sh power_dispatch
+./board-fault-runner-sylixos -pubsub-addr 127.0.0.1:6551 s-005
+./board-fault-runner-sylixos -recovery-drain-timeout 120s -timeout 300s s-006
+./board-fault-runner-sylixos -repair-addr 127.0.0.1:4551 s-001
+./board-fault-runner-sylixos -sampling-config ./docs/sampling.md s-007
 ```
+
+`docs/sampling.md` 可用 Markdown 表格或普通文本描述指标周期，例如 `Communication_Telemetry_ExpectedState 无 1s`、`Com_No_telemetry_count 无 1min`。仿真发布器只发送本周期到期的指标；健康监测订阅端会对同一组件未收到的指标沿用上一值。仿真发布器收到修复容器成功反馈后只更新内部仿真状态，正常指标会在对应指标的下一个采样周期发出。
 
 如果运行脚本不可用，也可以手动启动两个程序。先启动硬件遥测发布器：
 
@@ -172,10 +176,10 @@ export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4551
   -addr 127.0.0.1:6551 \
   -url /hardware/metrics \
   -interval 2s \
-  -scenario power_dispatch \
+  -scenario s-001 \
   -warmup-count 3 \
   -repeat=true \
-  > logs/board-publisher-power_dispatch.log 2>&1 &
+  > logs/board-publisher-s-001.log 2>&1 &
 ```
 
 再启动闭环集成程序：
@@ -186,11 +190,11 @@ export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4551
   -hardware-pubsub-url /hardware/metrics \
   -diagnosis-config ./fault-diagnosis/configs/fault_trees_multi_template.json \
   -recovery-plan-config ./fault-recovery/configs/recovery_plan_mapping_template.json \
-  -scenario power_dispatch \
+  -scenario s-001 \
   -exit-after-diagnoses 1 \
   -recovery-drain-timeout 45s \
   -timeout 120s \
-  2>&1 | tee logs/integration-power_dispatch.log
+  2>&1 | tee logs/integration-s-001.log
 ```
 
 集成程序结束后，停止后台发布器：
@@ -209,7 +213,7 @@ kill 发布器进程号
   -addr 127.0.0.1:6551 \
   -url /hardware/metrics \
   -interval 2s \
-  -scenario power_dispatch \
+  -scenario s-001 \
   -warmup-count 3 \
   -repeat=true
 ```
@@ -222,7 +226,7 @@ kill 发布器进程号
   -hardware-pubsub-url /hardware/metrics \
   -diagnosis-config ./fault-diagnosis/configs/fault_trees_multi_template.json \
   -recovery-plan-config ./fault-recovery/configs/recovery_plan_mapping_template.json \
-  -scenario power_dispatch \
+  -scenario s-001 \
   -exit-after-diagnoses 1 \
   -recovery-drain-timeout 45s \
   -timeout 120s

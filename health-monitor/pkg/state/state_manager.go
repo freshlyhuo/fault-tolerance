@@ -27,16 +27,21 @@ const (
 // StateManager 状态管理器
 type StateManager struct {
 	// 实时状态存储（最新值）
-	latestStates map[string]Metric
-	statesMutex  sync.RWMutex
+	latestStates      map[string]Metric
+	latestVersions    map[string]uint64
+	latestUpdatedAtMs map[string]int64
+	stateVersion      uint64
+	statesMutex       sync.RWMutex
 
 	// 历史数据环形缓冲区 (business-id -> ring buffer)
 	historyBuffers map[string]*RingBuffer
 	historyMutex   sync.RWMutex
 
 	// 告警状态跟踪 (alertID -> 是否激活)
-	alertStates map[string]bool
-	alertMutex  sync.RWMutex
+	alertStates            map[string]bool
+	alertEvaluationVersion uint64
+	alertEvaluations       map[string]uint64
+	alertMutex             sync.RWMutex
 
 	// 停止信号
 	stopChan chan struct{}
@@ -53,8 +58,17 @@ type RingBuffer struct {
 
 // HistoryEntry 历史记录条目
 type HistoryEntry struct {
-	Timestamp int64
-	Data      interface{}
+	Timestamp   int64
+	Data        interface{}
+	Version     uint64
+	UpdatedAtMs int64
+}
+
+// StateSnapshot is a versioned view of a latest state entry.
+type StateSnapshot struct {
+	Metric      Metric
+	Version     uint64
+	UpdatedAtMs int64
 }
 
 // NewRingBuffer 创建环形缓冲区
@@ -103,10 +117,12 @@ func (rb *RingBuffer) Query(since time.Duration) []HistoryEntry {
 // 为了兼容旧调用，保留可变参数但不再使用。
 func NewStateManager(_ ...string) (*StateManager, error) {
 	sm := &StateManager{
-		latestStates:   make(map[string]Metric),
-		historyBuffers: make(map[string]*RingBuffer),
-		alertStates:    make(map[string]bool),
-		stopChan:       make(chan struct{}),
+		latestStates:      make(map[string]Metric),
+		latestVersions:    make(map[string]uint64),
+		latestUpdatedAtMs: make(map[string]int64),
+		historyBuffers:    make(map[string]*RingBuffer),
+		alertStates:       make(map[string]bool),
+		stopChan:          make(chan struct{}),
 	}
 
 	return sm, nil
@@ -122,14 +138,19 @@ func (sm *StateManager) UpdateMetric(metric Metric) error {
 	alignedMetric := sm.AlignTimestamp(metric)
 
 	id := alignedMetric.GetID()
+	nowMs := time.Now().UnixNano() / int64(time.Millisecond)
 
 	// 更新实时状态
 	sm.statesMutex.Lock()
+	sm.stateVersion++
+	version := sm.stateVersion
 	sm.latestStates[id] = alignedMetric
+	sm.latestVersions[id] = version
+	sm.latestUpdatedAtMs[id] = nowMs
 	sm.statesMutex.Unlock()
 
 	// 追加到历史缓冲区
-	sm.AppendHistory(alignedMetric)
+	sm.appendHistoryEntry(alignedMetric, version, nowMs)
 
 	return nil
 }
@@ -141,6 +162,22 @@ func (sm *StateManager) GetLatestState(id string) (Metric, bool) {
 
 	metric, exists := sm.latestStates[id]
 	return metric, exists
+}
+
+// GetLatestStateSnapshot 获取最新状态及其接收版本。
+func (sm *StateManager) GetLatestStateSnapshot(id string) (StateSnapshot, bool) {
+	sm.statesMutex.RLock()
+	defer sm.statesMutex.RUnlock()
+
+	metric, exists := sm.latestStates[id]
+	if !exists {
+		return StateSnapshot{}, false
+	}
+	return StateSnapshot{
+		Metric:      metric,
+		Version:     sm.latestVersions[id],
+		UpdatedAtMs: sm.latestUpdatedAtMs[id],
+	}, true
 }
 
 // GetAllLatestStates 获取所有最新业务状态。
@@ -156,8 +193,36 @@ func (sm *StateManager) GetAllLatestStates() []Metric {
 	return results
 }
 
+// GetAllLatestStateSnapshots 获取所有最新状态及其接收版本。
+func (sm *StateManager) GetAllLatestStateSnapshots() []StateSnapshot {
+	sm.statesMutex.RLock()
+	defer sm.statesMutex.RUnlock()
+
+	results := make([]StateSnapshot, 0, len(sm.latestStates))
+	for id, metric := range sm.latestStates {
+		results = append(results, StateSnapshot{
+			Metric:      metric,
+			Version:     sm.latestVersions[id],
+			UpdatedAtMs: sm.latestUpdatedAtMs[id],
+		})
+	}
+
+	return results
+}
+
+// CurrentVersion 返回状态管理器已接收状态的全局版本。
+func (sm *StateManager) CurrentVersion() uint64 {
+	sm.statesMutex.RLock()
+	defer sm.statesMutex.RUnlock()
+	return sm.stateVersion
+}
+
 // AppendHistory 追加历史记录到环形缓冲区
 func (sm *StateManager) AppendHistory(metric Metric) {
+	sm.appendHistoryEntry(metric, 0, time.Now().UnixNano()/int64(time.Millisecond))
+}
+
+func (sm *StateManager) appendHistoryEntry(metric Metric, version uint64, updatedAtMs int64) {
 	id := metric.GetID()
 
 	sm.historyMutex.Lock()
@@ -173,8 +238,10 @@ func (sm *StateManager) AppendHistory(metric Metric) {
 
 	// 追加数据
 	buffer.Append(HistoryEntry{
-		Timestamp: metric.GetTimestamp(),
-		Data:      metric.GetData(),
+		Timestamp:   metric.GetTimestamp(),
+		Data:        metric.GetData(),
+		Version:     version,
+		UpdatedAtMs: updatedAtMs,
 	})
 }
 
@@ -255,6 +322,7 @@ func (sm *StateManager) GetStats() map[string]interface{} {
 		"latest_states":    stateCount,
 		"history_buffers":  historyCount,
 		"active_alerts":    alertCount,
+		"state_version":    sm.CurrentVersion(),
 		"ring_buffer_size": RingBufferSize,
 		"retention":        HistoryRetention.String(),
 	}
@@ -272,6 +340,14 @@ func (sm *StateManager) GetAlertState(alertID string) bool {
 	sm.alertMutex.RLock()
 	defer sm.alertMutex.RUnlock()
 	return sm.alertStates[alertID]
+}
+
+// GetAlertStateWithExists 获取告警状态，并区分“未见过该告警”和“已恢复为 false”。
+func (sm *StateManager) GetAlertStateWithExists(alertID string) (bool, bool) {
+	sm.alertMutex.RLock()
+	defer sm.alertMutex.RUnlock()
+	active, exists := sm.alertStates[alertID]
+	return active, exists
 }
 
 // CheckAndUpdateAlertState 检查并更新告警状态
@@ -299,6 +375,11 @@ func (sm *StateManager) alertKey(alertID, source string) string {
 func (sm *StateManager) checkAndUpdateAlertStateByKey(key string, isFiring bool) (bool, bool) {
 	sm.alertMutex.Lock()
 	defer sm.alertMutex.Unlock()
+	sm.alertEvaluationVersion++
+	if sm.alertEvaluations == nil {
+		sm.alertEvaluations = make(map[string]uint64)
+	}
+	sm.alertEvaluations[key] = sm.alertEvaluationVersion
 
 	wasActive, exists := sm.alertStates[key]
 
@@ -350,6 +431,7 @@ func (sm *StateManager) ClearAlertState(alertID string) {
 	sm.alertMutex.Lock()
 	defer sm.alertMutex.Unlock()
 	delete(sm.alertStates, alertID)
+	delete(sm.alertEvaluations, alertID)
 }
 
 // ResetAllAlerts 重置所有告警状态
@@ -357,4 +439,18 @@ func (sm *StateManager) ResetAllAlerts() {
 	sm.alertMutex.Lock()
 	defer sm.alertMutex.Unlock()
 	sm.alertStates = make(map[string]bool)
+	sm.alertEvaluations = make(map[string]uint64)
+}
+
+// AlertEvaluationSnapshot 返回同一锁下的判定状态与版本，包括被去重的判定。
+func (sm *StateManager) AlertEvaluationSnapshot() (uint64, map[string]bool, map[string]uint64) {
+	sm.alertMutex.RLock()
+	defer sm.alertMutex.RUnlock()
+	states := make(map[string]bool, len(sm.alertEvaluations))
+	versions := make(map[string]uint64, len(sm.alertEvaluations))
+	for id, version := range sm.alertEvaluations {
+		states[id] = sm.alertStates[id]
+		versions[id] = version
+	}
+	return sm.alertEvaluationVersion, states, versions
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -8,9 +9,12 @@ import (
 	"syscall"
 
 	"fault-tolerance/pkg/confighub"
+	"fault-tolerance/pkg/configsub"
+	"fault-tolerance/pkg/configsync"
 )
 
 func main() {
+	configSubscription := configsub.RegisterFlags(flag.CommandLine)
 	addr := flag.String("addr", "127.0.0.1:3001", "统一配置RPC服务监听地址")
 	flag.Parse()
 
@@ -20,6 +24,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer hub.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := configsync.StartSubscriptions(ctx, *configSubscription, hub.HandlePublishPayload); err != nil {
+		fmt.Fprintf(os.Stderr, "start config subscription failed: %v\n", err)
+		os.Exit(1)
+	}
 
 	fmt.Printf("config hub started on %s\n", *addr)
 	fmt.Println("registered URLs:")

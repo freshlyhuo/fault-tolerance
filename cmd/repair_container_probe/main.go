@@ -19,7 +19,8 @@ func main() {
 	password := flag.String("password", os.Getenv("FR_REPAIR_CONTAINER_PASSWORD"), "repair container VSOA password")
 	timeout := flag.Duration("timeout", 10*time.Second, "per RPC timeout")
 	command := flag.String("command", "K50032", "dispatch command_name")
-	send := flag.Bool("send", false, "actually send the frame to RS422 in /v1/dispatch")
+	send := flag.Bool("send", false, "execute /v1/dispatch (serial or microservice, depending on target container)")
+	requestID := flag.String("request-id", "", "stable operation ID required by microservice container when send=true")
 	flag.Parse()
 
 	vc := client.NewClient(client.Option{
@@ -49,6 +50,7 @@ func main() {
 		"command_name": *command,
 		"send":         *send,
 		"metrics":      map[string]float64{},
+		"request_id":   *requestID,
 	}
 	if err := callAndPrint(context.Background(), vc, *timeout, "/v1/dispatch", protocol.RpcMethodSet, dispatchReq); err != nil {
 		fmt.Fprintf(os.Stderr, "probe /v1/dispatch failed: %v\n", err)

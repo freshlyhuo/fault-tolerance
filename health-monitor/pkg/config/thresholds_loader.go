@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ type ThresholdConfig struct {
 		TMEZD01041CheckErrorCount    IntThreshold `json:"TMEZD01041_CheckErrorCount"`
 		TMEZD01042FrameHeaderErr     IntThreshold `json:"TMEZD01042_FrameHeaderErrorCount"`
 		TMEZD01043FrameLengthErr     IntThreshold `json:"TMEZD01043_FrameLengthErrorCount"`
-		TMEZD01054ResetCount         IntThreshold `json:"TMEZD01054_ResetCount"`
+		TMEZD01044ResetCount         IntThreshold `json:"TMEZD01044_ResetCount"`
 		GyroscopeNoTelemetryCount    IntThreshold `json:"Gyroscope_No_telemetry_count"`
 		GyroscopeExpectedState       IntThreshold `json:"Gyroscope_ExpectedState"`
 		GyroscopeSoftwareRecCount    IntThreshold `json:"Gyroscope_SoftwareRecInstructionCount"`
@@ -122,6 +123,10 @@ type ThresholdConfig struct {
 		TMEZD01026FrameHeaderErr     IntThreshold `json:"TMEZD01026_FrameHeaderErrorCount"`
 		TMEZD01027FrameLengthErr     IntThreshold `json:"TMEZD01027_FrameLengthErrorCount"`
 		TMEZD01028ResetCount         IntThreshold `json:"TMEZD01028_ResetCount"`
+		StarTracker1NoTelemetryCount IntThreshold `json:"StarTracker1_No_telemetry_count"`
+		StarTracker1ExpectedState    IntThreshold `json:"StarTracker1_ExpectedState"`
+		StarTracker2NoTelemetryCount IntThreshold `json:"StarTracker2_No_telemetry_count"`
+		StarTracker2ExpectedState    IntThreshold `json:"StarTracker2_ExpectedState"`
 		StarTrackerNoTelemetryCount  IntThreshold `json:"StarTrackerl_No_telemetry_count"`
 		StarTrackerExpectedState     IntThreshold `json:"StarTrackerl_ExpectedState"`
 		StarTrackerSoftwareRecCount  IntThreshold `json:"StarTrackerl_SoftwareRecInstructionCount"`
@@ -141,9 +146,9 @@ type ThresholdConfig struct {
 		NoTelemetryCount          IntThreshold    `json:"MomentumWheel_No_telemetry_count"`
 		MomentumWheelSerialPort   IntThreshold    `json:"MomentumWheelSerialPort"`
 		SendCmdK53029             IntThreshold    `json:"SendCmd_K53029"`
-		WheelSpeedX               MetricThreshold `json:"WheelSpeedX"`
-		WheelSpeedY               MetricThreshold `json:"WheelSpeedY"`
-		WheelSpeedZ               MetricThreshold `json:"WheelSpeedZ"`
+		WheelSpeedX               MetricThreshold `json:"TMEGNC2029_WheelSpeedX"`
+		WheelSpeedY               MetricThreshold `json:"TMEGNC2030_WheelSpeedY"`
+		WheelSpeedZ               MetricThreshold `json:"TMEGNC2031_WheelSpeedZ"`
 		WheelSpeedTolerance       *float64        `json:"wheel_speed_tolerance,omitempty"`
 		TMEZD01013CheckErrorCount IntThreshold    `json:"TMEZD01013_CheckErrorCount"`
 		TMEZD01014FrameHeaderErr  IntThreshold    `json:"TMEZD01014_FrameHeaderErrorCount"`
@@ -249,10 +254,9 @@ func initializeThresholdConfig() {
 			}
 		} else {
 			meta.CurrentVersion = "BOOTSTRAP"
-			if cfgChecksum, err := checksumForConfig(cfg); err == nil {
-				meta.CurrentChecksum = cfgChecksum
-			} else {
-				meta.CurrentChecksum = formatCRC16Hex(crc16CCITTFalse(b))
+			var compact bytes.Buffer
+			if json.Compact(&compact, b) == nil {
+				meta.CurrentChecksum = formatCRC16Hex(crc16CCITTFalse(compact.Bytes()))
 			}
 			legacyFileLoaded = true
 		}
