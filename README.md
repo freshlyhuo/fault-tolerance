@@ -8,11 +8,11 @@
 
 项目依赖 SylixOS ARM64 目标环境运行板上测试程序，故障修复指令通过修复容器的 VSOA 接口下发。
 
-当前保留 12 个上板程序，统一构建目录为 `build/board_fault_tolerance/`。逐个程序的用途、配置、启动和验收命令见 [可执行文件与上板运行指南](docs/BOARD_EXECUTABLES.md)，历史产物清理记录见 [清理清单](docs/EXECUTABLE_CLEANUP.md)。
+当前保留 13 个上板程序，统一构建目录为 `build/board_fault_tolerance/`。逐个程序的用途、配置、启动和验收命令见 [可执行文件与上板运行指南](docs/BOARD_EXECUTABLES.md)，历史产物清理记录见 [清理清单](docs/EXECUTABLE_CLEANUP.md)。
 
 ## 模块组成
 
-- `health-monitor`：通过 VSOA Pub/Sub 接收硬件遥测，写入内存状态，并按阈值生成告警。
+- `health-monitor`：通过 VSOA Pub/Sub 接收硬件遥测，或通过数据中心 RPC 拉取最新值，写入内存状态并按阈值生成告警。
 - `fault-diagnosis`：加载故障树配置，根据告警事件进行故障树推理，输出故障码和诊断结果。
 - `fault-recovery`：加载故障码到修复方案的映射，按诊断结果执行修复动作。
 - `cmd/board_hardware_pubsub`：板上硬件遥测场景发布器。
@@ -20,9 +20,19 @@
 - `cmd/board_fault_runner`：板上闭环测试运行器，不依赖 `.sh` 脚本，负责拉起发布器和集成程序并统计平均端到端修复时间。
 - `cmd/repair_container_probe`：修复容器 VSOA 接口自检工具。
 
+修复容器、配置与其他模块的接口现状及未完成项见 [接口梳理](docs/REPAIR_CONFIG_INTERFACE_STATUS.md)；配置上板只需按 [配置更新与上电检查](docs/CONFIG_BOARD_TEST.md) 验收。
+
+三类配置的基线、有效更新、错误样本和上电响应已提供于 [配置测试样本](testdata/config_board_test/README.md)，构建时自动放入部署包 `config-test/`。
+
+完整集成程序支持 `-config-only`：只测试配置更新与上电检查，关闭遥测采集和仿真反馈，默认持续运行，无需硬件模拟发布器，也不按诊断数量判定失败。
+
+前端只读展示范围为告警、故障信息和修复执行状态，字段来源、状态含义及待实现接口见 [前端展示信息清单](docs/FRONTEND_FEATURES.md)。
+
 ## 关键配置
 
-阈值、故障树和修复策略按配置发布映射表分别使用 ID `0x0F`、`0x10`、`0x11`，订阅 `/configCenter/server/fault_tolerance/` 下对应模块主题，并在启动和重连后通过 SET `/configCenter_server/rec_microservice` 检查配置一致性。发布消息当前只要求 `checksum` 和 `config_data`，暂不要求消息版本号。配置消息、RPC 请求响应样例、启动参数与更新生效范围见 [动态服务配置订阅](docs/CONFIG_SERVICE_SUBSCRIPTION.md)。
+健康检测与数据中心的启动参数、样本筛选规则及逐项指标名称对应表见 [健康检测与数据中心接口说明](docs/HEALTH_DATA_CENTER_INTERFACE.md)。该表列出本接口支持的键名；真实数据中心完整目录仍需通过 `/dc/catalog/list` 核对。
+
+阈值、故障树和修复策略按配置发布映射表分别使用 ID `0x0F`、`0x10`、`0x11`，订阅 `/configCenter/server/fault_tolerance/` 下对应模块主题，并在启动和重连后通过 SET `/rec_microservice` 检查配置一致性。发布消息只有 `checksum` 和 `config_data`，配置中心接口没有消息版本号字段，一致性以校验和为准。配置消息、RPC 请求响应样例、启动参数与更新生效范围见 [动态服务配置订阅](docs/CONFIG_SERVICE_SUBSCRIPTION.md)。
 
 | 配置 | 路径 | 说明 |
 |------|------|------|
@@ -58,7 +68,7 @@ scripts/build_board_test.sh
 build/board_fault_tolerance
 ```
 
-将该目录整体放到板上 `/apps/fault_tolerance`。目录内包含以下闭环程序和配置，完整的 12 程序清单见 [上板运行指南](docs/BOARD_EXECUTABLES.md)：
+将该目录整体放到板上 `/apps/fault_tolerance`。目录内包含以下闭环程序和配置，完整的 13 程序清单见 [上板运行指南](docs/BOARD_EXECUTABLES.md)：
 
 - `integration-health-diagnosis-pubsub-sylixos`
 - `board-hardware-pubsub-sylixos`
@@ -72,7 +82,7 @@ build/board_fault_tolerance
 
 ### 上传与运行
 
-构建脚本按 `scripts/board_programs.tsv` 编译全部 12 个程序，使用与修复镜像相同的 SylixOS ARM64 板卡适配。若脚本没有执行权限，使用 `sh scripts/build_board_test.sh`。工具链可通过 `GO_BIN` 指定。
+构建脚本按 `scripts/board_programs.tsv` 编译全部 13 个程序，使用与修复镜像相同的 SylixOS ARM64 板卡适配。若脚本没有执行权限，使用 `sh scripts/build_board_test.sh`。工具链可通过 `GO_BIN` 指定。
 
 将整个 `build/board_fault_tolerance/` 上传到板上 `/apps/fault_tolerance/`，保持配置文件的相对路径。支持 SCP 的板卡可参考：
 
@@ -242,18 +252,13 @@ kill 发布器进程号
 
 ## 本地开发测试
 
-运行 Go 单元测试：
+使用 Go 1.25.0 在仓库根目录执行以下命令，覆盖根模块、健康监测和故障诊断两个独立模块。
 
 ```sh
-go test ./...
-```
-
-也可以分别测试子模块：
-
-```sh
+go test ./cmd/... ./pkg/... ./internal/... ./fault-recovery/...
 go test ./health-monitor/...
 go test ./fault-diagnosis/...
-go test ./fault-recovery/...
+go build ./cmd/...
 ```
 
 更多板上测试说明见 `docs/BOARD_FAULT_TEST.md`，软件测试报告见 `docs/SOFTWARE_FAULT_TOLERANCE_TEST_REPORT.md`。

@@ -37,6 +37,7 @@ sh scripts/build_repair_microservice.sh
 1. 在 SylixOS/ARM64 上将 `heapAddrBits` 从 48 降至 45，页摘要表虚拟地址预留约从 585 MiB 降至 73 MiB；其他目标的常量不变。
 2. 将 SylixOS 的 CPU 特性初始化改为空实现，并将内部 CPU 探测汇编的三处 EL1 特性寄存器读取替换为零值返回。
 3. 强制 `GOARM64=v8.0`、`CGO_ENABLED=0`，使用基础 ARM64 实现，避免启用依赖额外 CPU 特性的编译路径。
+4. 修正工具链 `syscall.read/pread` 的 EOF 判断：返回 0 表示正常文件末尾，仅负返回值进入原有 errno 错误分支。避免 EOF 时误用 libc errno，真实读取错误仍返回给调用者。规则依据 [read 返回值语义](https://sourceware.org/glibc/manual/2.22/html_node/I_002fO-Primitives.html)。
 
 45 位方案要求 **Go 堆地址低于 `2^45`**。它是当前板卡适配方案，换板卡、内核或工具链后必须重新验证。生成器仅接受已核对的 Go 1.25.0 源码布局，不会对未知版本静默套用。
 
@@ -73,6 +74,28 @@ GOCACHE=/tmp/go-build go run ./cmd/repair_microservice \
   -config fault-recovery/test_container/fault_repair_microservice/rootfs/etc/repair-services.json \
   -check-config
 ```
+
+## 启动失败排查
+
+程序进入 main 后首先输出 `本修复服务使用 Go 编写; language=Go runtime=go1.25.0 target=sylixos/arm64`，随后输出配置加载状态和 `authentication_enabled`（不打印密码）。可据此确认实际运行的是新 Go 修复服务。
+
+启动、运行、认证和修复请求日志均通过标准输出 stdout 直接写到容器控制台。启动失败的错误日志也输出到 stdout，可在容器实时日志中查看。
+
+正常启动时，Go 编写标识、`startup stage=config_loaded` 和 `microservice repair listening` 三条信息还会追加到 `/var/lib/repair/dispatch.jsonl`（自定义配置时使用 `journal_path`）。每条为包含 `type: "startup"`、`timestamp` 和 `message` 的 JSON 行。进入容器后执行 `cat /var/lib/repair/dispatch.jsonl` 即可查看；重复启动会追加记录。
+
+程序先校验原有执行记录，再将启动信息写入并同步到磁盘。启动记录不占用修复请求 ID，不影响新版本重启后的去重恢复。配置读取或执行日志初始化失败时，仅保留控制台错误，不往未通过校验的日志追加内容；`-check-config` 也不会写入执行日志。带有启动记录的文件需由本次或更新版本读取，旧版程序不识别新记录类型，不能直接回退后复用。
+
+若出现 `Failed to Auth Client ... unexpected end of JSON input`，错误来自 VSOA 握手认证：服务端启用了密码，但客户端的握手 `payload.param` 为空。这与修复配置 JSON 不同。当前程序通过 `internal/vsoaserver` 中的 VSOA v1.1.0 server 副本修复此问题：空参数明确报告 `missing authentication parameters`，格式错误报告 `invalid authentication parameters`，两者均返回 VSOA `StatusPassword`，不再发送未标记失败的应答。密码校验仍然保留；客户端必须在服务信息握手中发送 `{"passwd":"与服务端一致的密码"}`。主程序集成客户端使用 `FR_REPAIR_CONTAINER_PASSWORD`，探测工具可用 `-password`；服务端使用 `VSOA_PASSWORD`。镜像模板默认密码为空，部署环境可能覆盖此值。
+
+该修补不修改 Go module 缓存；修复镜像、板端程序、主机联调与直接运行均使用同一实现。镜像内 `/etc/vsoa-server-LICENSE` 保留上游许可。
+
+若启动日志为 `read /etc/repair-services.json: function not implemented`，服务在配置读取阶段已退出，尚未监听 4552；改端口不能处理这类错误。当前工具链原 read 包装在返回 0 时仍可能根据 errno 报错，已在 overlay 中修正；这是一项已确认的代码缺陷，是否正是某块板卡本次退出的原因仍需重新部署验证。
+
+新程序启动错误会标记 `startup stage=config_load/journal_init/server_init/server_serve`；配置读取错误还会显示 `bytes_read`。如果新镜像仍在 config_load 报 `bytes_read=0` 和 ENOSYS，则不能按 EOF 误判处理，需要板方核对文件系统及 libc read 支持；不忽略错误或用默认配置绕过失败。
+
+`environment variables load from /etc/profile fail` 是 Shell 加载环境文件失败的另一条日志。镜像模板已补充 `/etc/profile`；服务环境仍由 `config.json` 的 `process.env` 传入，不在 profile 中覆盖认证或部署参数。
+
+容器随主进程退出、无法进入时，直接在开发机重新构建 `.tar` 并通过 ECSM 替换部署；不要要求先进入已停止的容器执行命令。上传后核对实际部署镜像摘要及启动日志，单纯上传不会自动更新既有容器。启动成功应持续出现监听状态；新镜像的板端验证尚待完成。
 
 ## 已接入与未接入指令
 

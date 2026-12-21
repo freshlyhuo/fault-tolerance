@@ -14,12 +14,14 @@ import (
 	"fault-tolerance/pkg/configsync"
 	"health-monitor/pkg/business"
 	"health-monitor/pkg/configrpc"
+	"health-monitor/pkg/datacenter"
 	"health-monitor/pkg/pubsub"
 	"health-monitor/pkg/state"
 )
 
 func main() {
 	configSubscription := configsub.RegisterFlags(flag.CommandLine)
+	dataCenter := datacenter.RegisterFlags(flag.CommandLine)
 	// 命令行参数
 	enableConfigRPC := flag.Bool("enable-config-rpc", true, "是否启用VSOA配置RPC服务")
 	configRPCAddr := flag.String("config-rpc-addr", "127.0.0.1:3001", "VSOA配置RPC服务监听地址")
@@ -36,7 +38,11 @@ func main() {
 	} else {
 		fmt.Println("配置RPC服务: 未启用")
 	}
-	fmt.Println("硬件指标采集: 发布订阅方式（旧RPC采样入口已移除）")
+	if dataCenter.Enabled {
+		fmt.Printf("指标采集: 数据中心 %s，实例=%s，周期=%s\n", dataCenter.Address, dataCenter.Instance, dataCenter.Interval)
+	} else {
+		fmt.Println("硬件指标采集: 发布订阅方式（旧RPC采样入口已移除）")
+	}
 	fmt.Println("ECSM微服务监测: 已移除")
 	fmt.Println("======================================")
 	fmt.Println()
@@ -81,8 +87,18 @@ func main() {
 
 	// 2. 监听系统信号，优雅退出
 	dispatcher := business.NewDispatcher(sm)
+	if dataCenter.Enabled {
+		stop, err := datacenter.Start(ctx, *dataCenter, dispatcher, func(err error) {
+			fmt.Fprintf(os.Stderr, "[数据中心] 采集失败，下周期重试: %v\n", err)
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "启动数据中心采集失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer stop()
+	}
 	var hardwarePubSub *pubsub.Client
-	if *enableHardwarePubSub {
+	if *enableHardwarePubSub && !dataCenter.Enabled {
 		hardwarePubSub = pubsub.NewClient(pubsub.Option{
 			Address:  *hardwarePubSubAddr,
 			URL:      *hardwarePubSubURL,

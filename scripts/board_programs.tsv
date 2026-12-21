@@ -8,6 +8,7 @@ fault-diagnosis-sylixos	./fault-diagnosis/cmd/diagnosis	fault-diagnosis
 diagnosis-alert-test-sylixos	./fault-diagnosis/cmd/diagnosis_alert_test	diagnosis-alert-test
 configrpc-hub-sylixos	./cmd/configrpc_hub	configrpc-hub
 configrpc-request-sylixos	./cmd/configrpc_request	configrpc-request
+configcenter-request-sylixos	./cmd/configcenter_request	configcenter-request
 repair-microservice-sylixos	./cmd/repair_microservice	repair-microservice
 repair-target-mock-sylixos	./cmd/repair_target_mock	repair-target-mock
 repair-microservice-test-sylixos	./cmd/repair_microservice_test	repair-microservice-test

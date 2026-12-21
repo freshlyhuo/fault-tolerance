@@ -215,7 +215,12 @@ func UpdateRecoveryPlanConfig(version, checksum, configData string) error {
 		return fmt.Errorf("invalid update request")
 	}
 
-	raw := []byte(configData)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(configData)); err != nil {
+		return ErrConfigParse
+	}
+	raw := compact.Bytes()
+	configData = compact.String()
 	actualChecksum := formatCRC16Hex(crc16CCITTFalse(raw))
 	if !checksumMatched(raw, checksum) {
 		return ErrChecksumMismatch
@@ -223,6 +228,9 @@ func UpdateRecoveryPlanConfig(version, checksum, configData string) error {
 
 	if err := validateRecoveryPlanConfigData(configData); err != nil {
 		return err
+	}
+	if GetRecoveryPlanConfigStatus().CurrentChecksum == actualChecksum {
+		return nil
 	}
 
 	writePath := resolveRecoveryPlanWritePath()

@@ -88,8 +88,12 @@ func (d *Diagnosis) UpdateFaultTreeConfig(version, checksum, data string) error 
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	previous := fdconfig.GetFaultTreeConfigStatus().CurrentChecksum
 	if err := fdconfig.UpdateFaultTreeConfig(version, checksum, data); err != nil {
 		return err
+	}
+	if fdconfig.GetFaultTreeConfigStatus().CurrentChecksum == previous {
+		return nil
 	}
 	d.setCallback(next, mapping)
 	d.current, d.mapping = next, mapping
@@ -117,8 +121,12 @@ func (r *Recovery) UpdateRecoveryPlanConfig(version, checksum, data string) erro
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	previous := frconfig.GetRecoveryPlanConfigStatus().CurrentChecksum
 	if err := frconfig.UpdateRecoveryPlanConfig(version, checksum, data); err != nil {
 		return err
+	}
+	if frconfig.GetRecoveryPlanConfigStatus().CurrentChecksum == previous {
+		return nil
 	}
 	r.service.ReplacePlanRegistry(next)
 	return nil

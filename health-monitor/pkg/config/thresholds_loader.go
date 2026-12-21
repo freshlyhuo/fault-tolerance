@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -235,15 +236,20 @@ func initializeThresholdConfig() {
 	meta := ThresholdConfigStatus{CurrentVersion: "DEFAULT"}
 	activePath := ""
 	legacyFileLoaded := false
+	var loadErrors []string
 
 	for _, p := range candidateThresholdPaths() {
 		b, err := os.ReadFile(p)
 		if err != nil {
+			loadErrors = append(loadErrors, err.Error())
 			continue
 		}
-		if err := json.Unmarshal(b, cfg); err != nil {
+		candidate := defaultThresholdConfig()
+		if err := json.Unmarshal(b, candidate); err != nil {
+			loadErrors = append(loadErrors, fmt.Sprintf("parse %s: %v", p, err))
 			continue
 		}
+		cfg = candidate
 		if fileMeta, ok := extractStatusFromPersistedMeta(b); ok {
 			meta = fileMeta
 			if !looksLikeCRC16Token(meta.CurrentChecksum) {
@@ -276,8 +282,15 @@ func initializeThresholdConfig() {
 	thresholdPath = activePath
 	thresholdMu.Unlock()
 
+	if activePath == "" {
+		log.Printf("[健康阈值配置] 未加载本地文件，使用内置默认配置 version=%s checksum=%s load_errors=%q", meta.CurrentVersion, meta.CurrentChecksum, strings.Join(loadErrors, "; "))
+	} else {
+		log.Printf("[健康阈值配置] 已加载 path=%s version=%s checksum=%s", activePath, meta.CurrentVersion, meta.CurrentChecksum)
+	}
 	if activePath != "" && legacyFileLoaded {
-		_ = persistThresholdConfig(activePath, cfg, meta)
+		if err := persistThresholdConfig(activePath, cfg, meta); err != nil {
+			log.Printf("[健康阈值配置] 持久化失败 path=%s: %v", activePath, err)
+		}
 	}
 }
 
@@ -428,7 +441,13 @@ func UpdateThresholdConfig(version, checksum, configData string) error {
 		initializeThresholdConfig()
 	})
 
-	raw := []byte(configData)
+	// Check the same compact JSON bytes used by the configuration center.
+	// Compact preserves key order, number spelling and whitespace inside strings.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(configData)); err != nil {
+		return ErrConfigParse
+	}
+	raw := compact.Bytes()
 	if !checksumMatched(raw, checksum) {
 		return ErrChecksumMismatch
 	}
@@ -436,6 +455,9 @@ func UpdateThresholdConfig(version, checksum, configData string) error {
 	cfg := defaultThresholdConfig()
 	if err := json.Unmarshal(raw, cfg); err != nil {
 		return ErrConfigParse
+	}
+	if GetThresholdConfigStatus().CurrentChecksum == formatCRC16Hex(crc16CCITTFalse(raw)) {
+		return nil
 	}
 
 	status := ThresholdConfigStatus{

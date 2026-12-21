@@ -234,7 +234,12 @@ func UpdateFaultTreeConfig(version, checksum, configData string) error {
 		return fmt.Errorf("invalid update request")
 	}
 
-	raw := []byte(configData)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(configData)); err != nil {
+		return ErrConfigParse
+	}
+	raw := compact.Bytes()
+	configData = compact.String()
 	actualChecksum := formatCRC16Hex(crc16CCITTFalse(raw))
 	if !checksumMatched(raw, checksum) {
 		return ErrChecksumMismatch
@@ -242,6 +247,9 @@ func UpdateFaultTreeConfig(version, checksum, configData string) error {
 
 	if err := validateFaultTreeConfigData(configData); err != nil {
 		return err
+	}
+	if GetFaultTreeConfigStatus().CurrentChecksum == actualChecksum {
+		return nil
 	}
 
 	writePath := resolveFaultTreeWritePath()

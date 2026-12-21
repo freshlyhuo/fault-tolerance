@@ -23,6 +23,11 @@ func TestCRC16CCITTFalseKnownVector(t *testing.T) {
 
 func TestChecksumMatchedAcceptsHexPrefixAndDecimal(t *testing.T) {
 	data := []byte("123456789")
+	for _, token := range []string{"29b1", "29B1", "29b2"} {
+		if got, want := checksumMatched(data, token), token != "29b2"; got != want {
+			t.Fatalf("checksumMatched(%q)=%v want=%v", token, got, want)
+		}
+	}
 	if !checksumMatched(data, "0x29B1") {
 		t.Fatalf("checksumMatched should accept 0x-prefixed CRC16")
 	}

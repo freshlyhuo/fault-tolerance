@@ -1,5 +1,7 @@
 # 配置中心接口与动态配置订阅
 
+配置上板验收仅需 [配置更新与上电一致性检查](CONFIG_BOARD_TEST.md)，无需测试下文的全局快照和路由登记。修复容器、配置与其他模块的完整接口状态见 [接口梳理](REPAIR_CONFIG_INTERFACE_STATUS.md)。
+
 以 `配置文件接口说明/接口说明.docx`、`配置发布主题映射表.xlsx`、`globalconfig.h` 及 `testservice.c` 为对接依据。配置中心提供 RPC，本仓库实现调用客户端，以及故障容错三类配置的订阅、校验、持久化和运行时切换。
 
 ## 配置 ID 与主题
@@ -12,24 +14,32 @@
 
 默认三个独立订阅，按主题确定目标模块。独立健康监测和独立诊断入口只订阅本模块。可用 `-threshold-config-id`、`-fault-tree-config-id`、`-recovery-plan-config-id` 覆盖 ID。
 
-发布消息当前只有两个必填字符串字段，不要求消息版本号或 `module_name`：
+配置中心接口没有消息版本号字段，一致性以校验和为准。发布消息只有两个字符串字段，目标模块由订阅主题确定：
 
 ```json
 {
-  "checksum": "CA36",
+  "checksum": "ca36",
   "config_data": "{\"node\":{\"cpu_usage_max\":42.5}}"
 }
 ```
 
-`config_data` 是完整紧凑 JSON 文件的字符串。CRC 对该字符串解码后的 UTF-8 字节计算。紧凑化去除 JSON 字符串外的空白，保留字符串内的空格、转义、字段顺序和数值表示。接口文档只标注 CRC16；实现沿用项目现有 **CRC-16/CCITT-FALSE**（多项式 `0x1021`，初值 `0xFFFF`），推荐四位大写十六进制字符串，联调时需与配置中心保持一致。
+`config_data` 是完整紧凑 JSON 文件的字符串。CRC 对该字符串解码后的 UTF-8 字节计算。紧凑化去除 JSON 字符串外的空白，保留字符串内的空格、转义、字段顺序和数值表示。算法为 **CRC-16/CCITT-FALSE**（多项式 `0x1021`，初值 `0xFFFF`，MSB first，无最终异或），与配置中心 `calculate_file_checksum` 一致。配置中心请求和发布生成工具统一输出四位小写十六进制字符串（`%04x`）；本地运行状态保留大写表示，接收校验兼容大小写。
 
-消息优先从 VSOA `Param` 读取，`Param` 为空时读取 `Data`。如果消息携带 `module_name`，必须与订阅模块匹配；可选字符串 `version` 会传给现有更新流程。没有消息版本号时，仅在内部使用 `UNVERSIONED` 状态标识，不发送到配置中心，也不把本地旧版本冒充远端版本。配置文件本身原有的 `version` 字段仍遵循各模块文件格式。
+`calculate_file_checksum` 直接读取文件原始字节，不会自动紧凑化 JSON。配置中心应对实际发布的紧凑配置正文计算 CRC，使用文件函数时应传入内容与该正文完全一致的紧凑文件。对带换行、缩进、BOM 或额外尾部换行的文件直接计算，可能与紧凑正文得到不同的 CRC；不得只在计算后改变发送正文。标准输入 `123456789`（无换行）的校验和为 `29b1`。
+
+本仓库的上电检查、发布接收、本地更新 RPC 和调试客户端统一先将正文转换为紧凑 JSON，再计算/校验 CRC。仅缩进、字符串外空格或尾部换行变化不会改变校验和；字符串内容、字段顺序、数字表示或转义形式改变仍可能改变校验和，因此不使用“解析成对象再序列化”的方式转换。无效 JSON 返回解析错误；合法 JSON 的紧凑正文与收到的 CRC 不符时返回校验和错误，保留旧配置。
+
+是否更新以紧凑正文的 CRC 为准。CRC 相同则保留当前配置、内部版本标识及运行中的诊断/修复状态，不重复写文件或切换引擎。CRC 不同且正文校验通过、写入成功后才应用新配置。故障树和修复策略更新后以紧凑正文落盘；阈值仍保留本地 `_meta` 包装，并在其中保存接收正文的 CRC，上电时恢复该 CRC，而不是对包装文件计算。
+
+消息优先从 VSOA `Param` 读取，`Param` 为空时读取 `Data`。如果旧部署消息携带 `module_name`，必须与订阅模块匹配。订阅处理不读取或透传消息 `version`，仅在内部使用 `UNVERSIONED` 状态标识适配现有更新流程，该标识不发送到配置中心，也不参与一致性判断。配置文件正文中原有的 `version` 字段仍遵循各模块文件格式，属于校验和覆盖的正文内容。
 
 保留旧部署的服务名覆盖参数：`-health-config-service-name`、`-diagnosis-config-service-name`、`-recovery-config-service-name`，以及统一覆盖 `-config-service-name`。三个默认服务名分别为 `fault_tolerance_health_monitor`、`fault_tolerance_fault_diagnosis`、`fault_tolerance_fault_recovery`，映射到上表主题；自定义服务名沿用 `/configCenter/service/<服务名>`。如果将多个模块合并到同一个旧主题，报文需额外携带 `module_name` 区分模块。
 
 ## 上电与重连一致性检查
 
-使用 **SET `/configCenter_server/rec_microservice`**，请求放在 `Param`，只发送文档规定的两个字段：
+此检查仅使用下述 `rec_microservice` RPC URL，三类配置通过 `config_id` 区分；不调用全局配置查询 `get_global_config` 或路由登记 `rec_routing`。
+
+使用 **VSOA RPC SET `/rec_microservice`**，请求放在 `Param`，只发送文档规定的两个字段：
 
 ```json
 {
@@ -40,21 +50,23 @@
 
 请求校验和对应本地紧凑配置。阈值持久化时会保存接收正文的校验和；故障树和修复策略启动时按紧凑文件计算校验和。请求不携带 `server_name` 或消息 `version`。
 
-配置一致时：
+配置一致时，配置中心返回 **RPC 成功状态及空 JSON 对象 `{}`，或零字节正文**。客户端判定无需更新。
+
+同时兼容以下 JSON 形式：
 
 ```json
 {"compact_config": null}
 ```
 
-兼容空字符串表示一致；缺少 `compact_config` 字段仍视为错误。一致时不会重建引擎或重载策略。
+也兼容 `{"compact_config":""}`。只有成功的空正文、空对象及上述兼容形式表示无需更新；`null`、其他缺少配置字段的对象、截断 JSON、无 RPC 应答、非成功 RPC 状态及连接错误仍报告失败。一致时不会切换引擎或重载策略。
 
-配置不一致时，返回的字符串就是完整紧凑配置文件，不包裹更新消息：
+配置不一致时，实际应答 JSON 包含 `checksum` 和 `config_data` 两个字段，正文位于字符串形式的 `config_data` 中：
 
 ```json
-{"compact_config": "{\"node\":{\"cpu_usage_max\":42.5}}"}
+{"checksum":"0xca36","config_data":"{\"node\":{\"cpu_usage_max\":42.5}}"}
 ```
 
-客户端校验 JSON，计算正文 CRC，再复用各模块已有更新流程。响应没有独立的正文校验和字段，因此本次计算用于本地记录及后续一致性请求。同步超时、传输错误、配置无效或写入失败时保留当前配置并重试。
+客户端先紧凑化 `config_data`，验证其 CRC 与 `checksum` 一致，再复用各模块已有更新流程。CRC 支持 `0x` 前缀及大小写十六进制；内部适配统一使用 `UNVERSIONED` 标识，一致性判断只比较校验和。缺字段、错误 CRC、无效 JSON 或写入失败均保留旧配置并报告错误。历史 `{"compact_config":"<配置正文>"}` 格式仍兼容，但当前对接以 checksum/config_data 两字段为准。
 
 启动和每次重连后先订阅、再检查一致性；期间业务继续使用本地配置。拉取和发布更新共用串行处理队列，拉取期间收到发布时先应用发布，再重新检查，避免旧快照覆盖新更新。三个订阅独立连接和重试，三个配置文件之间没有跨消息事务。
 
@@ -90,6 +102,8 @@ raw, err := center.GetGlobalConfigContext(ctx, configrpc.ConfigItemOrbitEnv, exp
 
 ## 启动与联调
 
+只验收配置更新和上电检查时，集成入口可加 `-config-only`，跳过硬件遥测/数据中心连接、仿真修复反馈和诊断数量验收，默认不超时；三类配置仍经真实运行时更新处理器切换。完整步骤见 [配置上板测试](CONFIG_BOARD_TEST.md)。
+
 ```sh
 go run ./cmd/integration_health_diagnosis_pubsub \
   -hardware-pubsub-addr 192.168.1.20:3002 \
@@ -120,12 +134,26 @@ go run ./cmd/configcenter_request -addr 192.168.1.10:3005 \
 生成配置中心响应或发布消息：
 
 ```sh
+# 生成纯紧凑正文文件，无 BOM、无缩进、无尾部换行；可导入配置中心。
+python3 scripts/make_config_center_response.py health-monitor/pkg/config/thresholds.json \
+  --compact --output /tmp/thresholds.compact.json
+
 python3 scripts/make_config_center_response.py health-monitor/pkg/config/thresholds.json
-python3 scripts/make_config_center_response.py --unchanged
-python3 scripts/make_config_center_response.py health-monitor/pkg/config/thresholds.json --publication
+# 生成 0 字节的校验和一致应答正文；RPC 服务仍须发送成功应答头。
+python3 scripts/make_config_center_response.py --unchanged --output /tmp/unchanged.response.empty
+# 校验和一致的空对象应答。
+python3 scripts/make_config_center_response.py --unchanged-object
+# 兼容的 JSON 示例。
+python3 scripts/make_config_center_response.py --unchanged-json
+python3 scripts/make_config_center_response.py /tmp/thresholds.compact.json --publication \
+  --output /tmp/thresholds.publication.json
 ```
 
-脚本不再接收旧的 `module_name version` 位置参数。把发布消息发到表格中对应模块的精确主题。阈值文件中的本地 `_meta` 是持久化状态，不是消息版本字段。
+`--compact` 输出纯配置正文；`--publication` 输出两字段发布消息；默认输出 checksum/config_data 两字段 RPC 更新响应，CRC 带 `0x` 前缀。`--unchanged` 输出零字节、不添加换行；`--unchanged-object` 输出 `{}`；`--unchanged-json` 输出兼容的 null 字段 JSON。`--output` 指定保存路径，省略时输出到标准输出。紧凑正文只去掉字符串外空白，不重新编码字段、数字或转义。使用配置中心文件校验函数时，应计算生成的 `.compact.json`，并发布同一正文。
+
+本地 `configrpc_request -config-file` / `-config-data` 同样自动紧凑化并按紧凑正文生成 CRC。测试非法 JSON 时使用配套 `.rpc.json` 的 `-raw` 请求；`-raw` 保留原始请求，不进行转换。
+
+脚本不再接收旧的 `module_name version` 位置参数。把发布消息发到表格中对应模块的精确主题。生成工具应输入配置中心原始正文或仓库模板，不要输入已带本地 `_meta` 的阈值活动文件；其 `_meta` 是持久化状态，不属于配置中心正文。
 
 ## 生效范围与验证
 
@@ -138,4 +166,4 @@ go test ./health-monitor/...
 go build ./cmd/...
 ```
 
-回归覆盖精确主题、两字段发布及内部路由、上电请求字段、空配置跳过、故障配置拒绝、全局快照 Base64/ABI 长度、路由应答、RPC 取消和断线重订阅。真实配置中心及板端联调仍需在部署环境验证。
+回归覆盖精确主题、两字段发布及内部路由、上电请求字段、空配置跳过、三类配置紧凑化、同 CRC 不重复应用、错误 CRC 保留旧配置、重启后 CRC 一致、Python/Go 转换与 CRC 一致、故障配置拒绝、全局快照 Base64/ABI 长度、路由应答、RPC 取消和断线重订阅。真实配置中心及板端联调仍需在部署环境验证。

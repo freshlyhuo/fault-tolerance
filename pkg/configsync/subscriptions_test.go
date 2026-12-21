@@ -158,3 +158,42 @@ func TestSubscriptionHandler_RoutesDocumentedTwoFieldMessages(t *testing.T) {
 		t.Fatalf("IDs=%+v", o)
 	}
 }
+
+func TestSubscriptionHandler_IgnoresMessageVersionAndPreservesConfigBody(t *testing.T) {
+	subs, err := moduleSubscriptions(configsub.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const data = `{"version":"file-schema-v2","label":"two words"}`
+	for _, sub := range subs {
+		t.Run(sub.modules[0], func(t *testing.T) {
+			calls := 0
+			handle := sub.handler(func(raw []byte) error {
+				var update hm.UpdateConfigRequest
+				if err := json.Unmarshal(raw, &update); err != nil {
+					return err
+				}
+				if update.Version != "UNVERSIONED" || update.ConfigData != data || update.Checksum != checksumHex([]byte(data)) {
+					t.Fatalf("message metadata changed internal marker or config body: %+v", update)
+				}
+				calls++
+				return nil
+			})
+			// Unknown envelope fields cannot affect parsing or the internal marker.
+			for _, version := range []any{"legacy-v9", 42, map[string]string{"value": "ignored"}} {
+				payload, err := json.Marshal(map[string]any{
+					"checksum": checksumHex([]byte(data)), "config_data": data, "version": version,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := handle(payload); err != nil {
+					t.Fatalf("unexpected dependency on message version %v: %v", version, err)
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("applied=%d want=3", calls)
+			}
+		})
+	}
+}

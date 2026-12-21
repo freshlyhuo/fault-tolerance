@@ -13,12 +13,34 @@ import (
 )
 
 func TestConfigCenterClient_VSOAStartupPull(t *testing.T) {
+	const compact = `{"node":{"cpu_usage_max":42.5}}`
+	body, _ := json.Marshal(RecMicroServiceResponse{Checksum: "0xca36", ConfigData: compact})
+	testVSOAStartupPull(t, body, []byte(compact), protocol.StatusSuccess)
+}
+
+func TestConfigCenterClient_VSOAEmptySuccessIsUnchanged(t *testing.T) {
+	for _, body := range [][]byte{nil, []byte(`{}`)} {
+		t.Run(fmt.Sprintf("body=%s", body), func(t *testing.T) {
+			testVSOAStartupPull(t, body, nil, protocol.StatusSuccess)
+		})
+	}
+}
+
+func TestConfigCenterClient_VSOAEmptyErrorIsRejected(t *testing.T) {
+	for _, body := range [][]byte{nil, []byte(`{}`)} {
+		t.Run(fmt.Sprintf("body=%s", body), func(t *testing.T) {
+			testVSOAStartupPull(t, body, nil, protocol.StatusNoMemory)
+		})
+	}
+}
+
+func testVSOAStartupPull(t *testing.T, body, wantBody []byte, status protocol.StatusType) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	const compact = `{"module_name":"fault_tolerance/health_monitor","version":"V2","checksum":"CA36","config_data":"{\"node\":{\"cpu_usage_max\":42.5}}"}`
 	serverDone := make(chan error, 1)
 	go func() {
 		conn, err := listener.Accept()
@@ -43,7 +65,7 @@ func TestConfigCenterClient_VSOAStartupPull(t *testing.T) {
 				}
 				(protocol.ServInfoResParam{Info: "config-center"}).NewGoodMessage(protocol.ServInfoResAsString, res, 1)
 			} else {
-				if string(req.URL) != "/configCenter_server/rec_microservice" || req.MessageType() != protocol.TypeRPC || req.MessageRpcMethod() != protocol.RpcMethodSet {
+				if string(req.URL) != "/rec_microservice" || req.MessageType() != protocol.TypeRPC || req.MessageRpcMethod() != protocol.RpcMethodSet {
 					serverDone <- fmt.Errorf("unexpected RPC path or method: %s", req.URL)
 					return
 				}
@@ -54,12 +76,14 @@ func TestConfigCenterClient_VSOAStartupPull(t *testing.T) {
 				}
 				want := localRequest()
 				want.ServerName, want.Version = "", ""
+				want.Checksum = "29b1"
 				if request != want {
 					serverDone <- fmt.Errorf("unexpected request: %+v", request)
 					return
 				}
 				res.SetReply(true)
-				res.Param, _ = json.Marshal(RecMicroServiceResponse{CompactConfig: compact})
+				res.SetStatusType(status)
+				res.Param = body
 			}
 			raw, err := res.Encode(protocol.ChannelNormal)
 			if err != nil {
@@ -78,8 +102,11 @@ func TestConfigCenterClient_VSOAStartupPull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	got, err := c.FetchMicroServiceConfigContext(ctx, localRequest())
-	if err != nil || string(got) != compact {
+	if status == protocol.StatusSuccess && (err != nil || string(got) != string(wantBody)) {
 		t.Fatalf("compact_config=%s err=%v", got, err)
+	}
+	if status != protocol.StatusSuccess && err == nil {
+		t.Fatal("RPC error with empty payload treated as unchanged")
 	}
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)

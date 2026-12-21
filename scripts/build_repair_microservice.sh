@@ -40,6 +40,7 @@ GOCACHE="$GOCACHE_DIR" CGO_ENABLED=0 GOOS=sylixos GOARCH=arm64 GOARM64=v8.0 \
   "$GO_BIN" build -overlay "$OVERLAY_PATH" -trimpath -ldflags="-s -w" \
   -o "$OUTPUT_DIR/repair-container-probe-sylixos" ./cmd/repair_container_probe
 cp "$OUTPUT_DIR/overlay/adaptation.json" "$BUNDLE_DIR/board-adaptation.json"
+cp -f "$ROOT_DIR/internal/vsoaserver/LICENSE" "$BUNDLE_DIR/rootfs/etc/vsoa-server-LICENSE"
 sh "$ROOT_DIR/scripts/pack_ecs_image.sh" "$BUNDLE_DIR" fault_repair_microservice:latest \
   "$OUTPUT_DIR/fault_repair_microservice.tar"
 echo "[done] $OUTPUT_DIR/fault_repair_microservice.tar"

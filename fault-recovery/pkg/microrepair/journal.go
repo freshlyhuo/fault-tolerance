@@ -2,16 +2,26 @@ package microrepair
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"time"
 )
 
 type journalRecord struct {
+	Type        string   `json:"type,omitempty"`
 	RequestID   string   `json:"request_id"`
 	Fingerprint string   `json:"fingerprint"`
 	Response    Response `json:"response"`
+}
+
+type startupLogRecord struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	Message   string    `json:"message"`
 }
 
 type journal struct {
@@ -42,7 +52,21 @@ func openJournal(path string, maxRequests int) (*journal, error) {
 	scanner.Buffer(make([]byte, 4096), 2*1024*1024)
 	for scanner.Scan() {
 		var record journalRecord
-		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil || record.RequestID == "" || record.Fingerprint == "" {
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("invalid repair journal record; reconcile before restarting")
+		}
+		if record.Type == "startup" {
+			var entry startupLogRecord
+			decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&entry); err != nil || entry.Timestamp.IsZero() || strings.TrimSpace(entry.Message) == "" {
+				f.Close()
+				return nil, fmt.Errorf("invalid startup journal record; reconcile before restarting")
+			}
+			continue
+		}
+		if record.Type != "" || record.RequestID == "" || record.Fingerprint == "" {
 			f.Close()
 			return nil, fmt.Errorf("invalid repair journal record; reconcile before restarting")
 		}
@@ -60,10 +84,18 @@ func openJournal(path string, maxRequests int) (*journal, error) {
 }
 
 func (j *journal) save(id, fingerprint string, response Response) error {
+	record := journalRecord{RequestID: id, Fingerprint: fingerprint, Response: response}
+	if err := j.appendRecord(record); err != nil {
+		return err
+	}
+	j.records[id] = record
+	return nil
+}
+
+func (j *journal) appendRecord(record interface{}) error {
 	if j.broken {
 		return fmt.Errorf("journal is unavailable after a write failure")
 	}
-	record := journalRecord{RequestID: id, Fingerprint: fingerprint, Response: response}
 	b, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -80,6 +112,16 @@ func (j *journal) save(id, fingerprint string, response Response) error {
 		j.broken = true
 		return err
 	}
-	j.records[id] = record
 	return nil
+}
+
+// RecordStartupLog appends diagnostic JSON without consuming a request ID.
+// Use the same mutex and durable writer as dispatch so records cannot interleave.
+func (s *Service) RecordStartupLog(message string) error {
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("startup log message is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.journal.appendRecord(startupLogRecord{Type: "startup", Timestamp: time.Now().UTC(), Message: message})
 }

@@ -1,0 +1,2 @@
+# Service environment is supplied by config.json process.env.
+# Keep this file present for SylixOS shells that load /etc/profile on startup.

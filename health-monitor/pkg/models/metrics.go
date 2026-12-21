@@ -127,7 +127,8 @@ type PowerMetrics struct {
 // ========== 热控服务检测指标 ==========
 // ThermalMetrics 热控服务指标
 type ThermalMetrics struct {
-	Timestamp int64 // 时间戳
+	Timestamp     int64           // 时间戳
+	SampledValues map[string]bool // 本次实际采样字段；nil表示完整数据。
 
 	// 温度类指标
 	ThermalTemps        [10]float64 // TMEZD01066-01075: cjb热控温度1~10
@@ -154,7 +155,8 @@ type ThermalMetrics struct {
 // ========== 通信服务检测指标 ==========
 // CommMetrics 通信服务指标(包含串口通信)
 type CommMetrics struct {
-	Timestamp int64 // 时间戳
+	Timestamp       int64           // 时间戳
+	AvailableValues map[string]bool // 当前快照中有效的字段；nil表示完整数据。
 
 	// 通信状态类指标
 	CANStatus      uint8 // CAN通信状态: 1=正常应答, 0=无应答
@@ -226,7 +228,8 @@ type TransceiverMetrics struct {
 // ========== 姿态控制机构检测指标 ==========
 // ActuatorMetrics 姿态控制机构(动量轮)指标
 type ActuatorMetrics struct {
-	Timestamp int64 // 时间戳
+	AvailableValues map[string]bool // 当前快照中有效的字段；nil表示完整数据。
+	Timestamp       int64           // 时间戳
 
 	// 指令状态
 	SendCmdK53029 uint8 // SendCmd_K53029: 动量轮转速设置指令

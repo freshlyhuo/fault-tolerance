@@ -1,6 +1,6 @@
 # 可执行产物清理记录
 
-本次按当前工作区源码重新构建 12 个 SylixOS ARM64 程序，统一目录为 `build/board_fault_tolerance/`。发布源码映射见 `scripts/board_programs.tsv`，逐项运行指南见 [上板运行指南](BOARD_EXECUTABLES.md)。
+本文记录当时重新构建 12 个 SylixOS ARM64 程序的清理过程；当前发布清单已增加配置中心检查工具，共 13 个。统一目录为 `build/board_fault_tolerance/`。发布源码映射见 `scripts/board_programs.tsv`，逐项运行指南见 [上板运行指南](BOARD_EXECUTABLES.md)。
 
 清理范围为已确认的 ELF 构建产物、重复副本和旧 gzip 部署快照。历史示例源码、当前配置、测试报告、运行日志、去重日志，以及串口容器模板均保留。删除前检查文件魔数并记录 SHA256；没有按修改时间或整个目录批量删除。
 
@@ -41,7 +41,7 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `build/board_fault_tolerance/` | 当前 12 程序、配置、逐程序指南、发布清单和 SHA256SUMS |
+| `build/board_fault_tolerance/` | 当前 13 程序、配置、逐程序指南、发布清单和 SHA256SUMS |
 | `build/repair_microservice/` | 生产修复镜像、展开目录、配套闭环程序和探测工具 |
 | `build/repair_microservice_test/` | 两个测试容器镜像、测试驱动及打包中间目录 `repair_build/` |
 | `build/repair_microservice_test_host/run.*/` | 主机测试报告、日志、实际配置和执行去重记录；非上板程序 |

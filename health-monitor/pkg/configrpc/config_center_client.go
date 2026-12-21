@@ -1,10 +1,12 @@
 package configrpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -13,7 +15,7 @@ import (
 )
 
 const (
-	RecMicroServiceRPCPath = "/configCenter_server/rec_microservice"
+	RecMicroServiceRPCPath = "/rec_microservice"
 	GetGlobalConfigRPCPath = "/configCenter_server/get_global_config"
 	RecRoutingRPCPath      = "/configCenter_server/rec_routing"
 )
@@ -28,7 +30,9 @@ type RecMicroServiceRequest struct {
 }
 
 type RecMicroServiceResponse struct {
-	CompactConfig string `json:"compact_config"`
+	Checksum      string `json:"checksum,omitempty"`
+	ConfigData    string `json:"config_data,omitempty"`
+	CompactConfig string `json:"compact_config,omitempty"` // Legacy response format.
 }
 
 type configCenterRPC interface {
@@ -78,9 +82,9 @@ func (c *ConfigCenterClient) FetchMicroServiceConfig(req RecMicroServiceRequest)
 	return c.FetchMicroServiceConfigContext(context.Background(), req)
 }
 
-// FetchMicroServiceConfigContext returns the decoded compact_config string.
-// A nil result means the local file matches. Cancellation closes an established
-// RPC connection to release pending calls.
+// FetchMicroServiceConfigContext verifies checksum/config_data and returns the
+// compact configuration body. Empty successful replies and {} mean no update;
+// legacy compact_config replies remain compatible. RPC errors are never no-ops.
 func (c *ConfigCenterClient) FetchMicroServiceConfigContext(ctx context.Context, req RecMicroServiceRequest) ([]byte, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("configuration RPC context is nil")
@@ -91,34 +95,87 @@ func (c *ConfigCenterClient) FetchMicroServiceConfigContext(ctx context.Context,
 	if err := req.validate(); err != nil {
 		return nil, err
 	}
+	// Match the configuration center's calculate_file_checksum (%04x), while
+	// allowing existing runtime status to retain uppercase checksum tokens.
+	req.Checksum = strings.ToLower(strings.TrimSpace(req.Checksum))
 
 	payload, err := c.callContext(ctx, RecMicroServiceRPCPath, c.method, req)
 	if err != nil {
 		return nil, err
 	}
-	var response struct {
-		CompactConfig json.RawMessage `json:"compact_config"`
+	// The deployed center sends no Param or Data when the checksums match.
+	// callContext has already verified the RPC success status, so an empty body
+	// here is distinct from a missing reply, transport failure or RPC error.
+	if len(payload) == 0 {
+		return nil, nil
 	}
+	var response map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &response); err != nil {
 		return nil, fmt.Errorf("decode rec_microservice response: %w", err)
 	}
-	if len(response.CompactConfig) == 0 {
-		return nil, fmt.Errorf("rec_microservice missing compact_config")
+	if response != nil && len(response) == 0 {
+		return nil, nil
 	}
-	if string(response.CompactConfig) == "null" {
+	dataField, hasData := response["config_data"]
+	checksumField, hasChecksum := response["checksum"]
+	if hasData || hasChecksum {
+		var data, checksum string
+		if !hasData || !hasChecksum || json.Unmarshal(dataField, &data) != nil || json.Unmarshal(checksumField, &checksum) != nil || data == "" || checksum == "" {
+			return nil, fmt.Errorf("rec_microservice update requires non-empty checksum/config_data strings")
+		}
+		body, err := compactMicroServiceConfig(data)
+		if err != nil {
+			return nil, err
+		}
+		token := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(checksum)), "0x")
+		provided, err := strconv.ParseUint(token, 16, 16)
+		actual := microServiceConfigCRC16(body)
+		if err != nil || uint16(provided) != actual {
+			return nil, fmt.Errorf("rec_microservice checksum mismatch: provided=%q computed=%04x", checksum, actual)
+		}
+		return body, nil
+	}
+	compactField, hasCompact := response["compact_config"]
+	if !hasCompact {
+		// Keep a bounded excerpt to identify an unrelated response without
+		// printing a full configuration file in deployment logs.
+		preview := payload[:min(len(payload), 160)]
+		return nil, fmt.Errorf("rec_microservice missing checksum/config_data or legacy compact_config (response_bytes=%d response_prefix=%q)", len(payload), preview)
+	}
+	if string(compactField) == "null" {
 		return nil, nil
 	}
 	var compact string
-	if err := json.Unmarshal(response.CompactConfig, &compact); err != nil {
+	if err := json.Unmarshal(compactField, &compact); err != nil {
 		return nil, fmt.Errorf("decode compact_config: %w", err)
 	}
 	if compact == "" {
 		return nil, nil
 	}
-	if !json.Valid([]byte(compact)) || strings.TrimSpace(compact) == "null" {
-		return nil, fmt.Errorf("rec_microservice compact_config is not a configuration JSON")
+	return compactMicroServiceConfig(compact)
+}
+
+func compactMicroServiceConfig(data string) ([]byte, error) {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(data)); err != nil || compact.String() == "null" {
+		return nil, fmt.Errorf("rec_microservice configuration body is not valid JSON")
 	}
-	return []byte(compact), nil
+	return compact.Bytes(), nil
+}
+
+func microServiceConfigCRC16(data []byte) uint16 {
+	crc := uint16(0xffff)
+	for _, b := range data {
+		crc ^= uint16(b) << 8
+		for bit := 0; bit < 8; bit++ {
+			if crc&0x8000 != 0 {
+				crc = crc<<1 ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return crc
 }
 
 // GetGlobalConfigContext returns the C ABI snapshot without reinterpreting its

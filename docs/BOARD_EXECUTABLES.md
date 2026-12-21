@@ -1,6 +1,8 @@
 # 可执行文件清单与上板运行指南
 
-当前发布清单为 `scripts/board_programs.tsv` 中的 12 个 Go 程序。统一运行目录为板卡 `/apps/fault_tolerance`，统一构建产物为 `build/board_fault_tolerance/`。本文同时复制到部署包根目录，离线可查。
+当前发布清单为 `scripts/board_programs.tsv` 中的 13 个 Go 程序。统一运行目录为板卡 `/apps/fault_tolerance`，统一构建产物为 `build/board_fault_tolerance/`。本文同时复制到部署包根目录，离线可查。
+
+修复容器及配置与各模块的接口状态见 [接口梳理](REPAIR_CONFIG_INTERFACE_STATUS.md)；配置上板验收仅包含 [配置更新与上电检查](CONFIG_BOARD_TEST.md)。
 
 ## 1. 构建、上传与公共约定
 
@@ -40,6 +42,7 @@ export HM_THRESHOLD_CONFIG=/apps/fault_tolerance/thresholds.json
 | `diagnosis-alert-test-sylixos` | 注入告警并验证诊断触发、恢复和未知告警 | [诊断自检](#diagnosis-alert-test) |
 | `configrpc-hub-sylixos` | 独立配置更新服务 | [配置 Hub](#configrpc-hub) |
 | `configrpc-request-sylixos` | 配置更新、状态查询请求客户端 | [配置客户端](#configrpc-request) |
+| `configcenter-request-sylixos` | 向配置中心发起上电一致性检查 | [上电检查客户端](#configcenter-request) |
 | `repair-microservice-sylixos` | 将修复指令转发至 POWER、THERMAL 微服务 | [修复微服务](#repair-microservice) |
 | `repair-target-mock-sylixos` | 隔离的电源、热控、通信、飞轮接口模拟服务 | [模拟目标](#repair-target-mock) |
 | `repair-microservice-test-sylixos` | 跨进程或跨容器修复接口自动测试驱动 | [修复测试](#repair-microservice-test) |
@@ -86,6 +89,8 @@ export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4551
 
 源码：`cmd/integration_health_diagnosis_pubsub`。依赖外部遥测发布服务、阈值、故障树和修复方案。执行模式还依赖修复容器；计划模式不需要修复容器。
 
+仅测试配置更新和上电检查时，使用 `-config-only`，可跳过遥测服务和数据中心采集，保留三类配置运行时切换；默认持续运行，不因诊断结果为零而失败。显式 `-timeout` 到时也正常结束，实际配置错误仍报告。板端启动命令、活动配置路径及验收见 [配置上板测试](CONFIG_BOARD_TEST.md)，无需运行第 4 节发布器。
+
 先在另一个终端启动第 4 节发布器，再运行一次性计划验证：
 
 ```sh
@@ -101,7 +106,7 @@ export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4552
 
 认证按实际部署设置 `-hardware-pubsub-password` 和 `FR_REPAIR_CONTAINER_PASSWORD`。原串口容器通常用 `4551`，微服务模板用 `4552`。微服务镜像仅支持当前已完成的 16 条映射，不能直接运行所有串口修复场景。
 
-默认只等 1 条诊断，测试超时 30 秒；分钟级场景手动运行时应增大 `-timeout`、`-recovery-drain-timeout`。输出诊断、修复计划和修复结果；`PASS: 已输出…条诊断结果` 只说明诊断数达到要求，实际恢复还需复检和新遥测确认。本入口没有启动配置 RPC，也没有文件变更监听，更新配置后重启本程序。
+默认只等 1 条诊断，测试超时 30 秒；分钟级场景手动运行时应增大 `-timeout`、`-recovery-drain-timeout`。输出诊断、修复计划和修复结果；`PASS: 已输出…条诊断结果` 只说明诊断数达到要求，实际恢复还需复检和新遥测确认。本入口没有启动配置 RPC；指定 `-config-center-addr` 后，支持三类配置订阅、上电一致性检查及运行时切换，详见 [配置上板测试](CONFIG_BOARD_TEST.md)。直接编辑文件仍不会自动重载。
 
 <a id="repair-container-probe"></a>
 ## 6. repair-container-probe-sylixos：容器接口探测
@@ -175,7 +180,7 @@ export FR_RECOVERY_PLAN_CONFIG=/apps/fault_tolerance/fault-recovery/configs/reco
 | SET | `/fault_tolerance/fault_diagnosis/update_config_rpc` |
 | SET | `/fault_tolerance/fault_recovery/update_config_rpc` |
 
-Hub 更新文件和本进程配置状态，不向其他进程发送重载通知。独立健康监测的阈值缓存、独立诊断的引擎，以及完整闭环进程都不会因此自动刷新。第 7 节健康监测自己的 RPC 可以更新它的阈值；第 8 节诊断自己的 RPC 可以更新它的故障树并重载；运行中的修复服务尚未实现方案热加载。
+Hub 更新文件和本进程配置状态，不向其他进程发送重载通知。独立健康监测的阈值缓存、独立诊断的引擎，以及完整闭环进程都不会因另一个 Hub 落盘而自动刷新。第 7 节健康监测自己的 RPC 可以更新它的阈值；第 8 节诊断自己的 RPC 可以更新它的故障树并切换引擎；集成入口订阅更新可以切换三类运行状态，已提交的修复任务保留原策略，新任务采用新策略。独立 Hub 不持有业务恢复实例。
 
 健康阈值把配置版本写入文件 `_meta`；故障树和修复方案的 RPC 请求版本主要保存在进程内，重启后的状态按文件重新初始化。更新是整体配置替换，不能假设省略字段会保留旧配置。多模块更新没有跨文件事务。
 
@@ -199,6 +204,20 @@ Hub 更新文件和本进程配置状态，不向其他进程发送重载通知�
 ```
 
 诊断示例发送给第 8 节进程，其余地址按目标服务实际监听值填写。工具自动生成 `module_name` 和 CRC16-CCITT-FALSE，`config_data` 编码为 JSON 字符串。返回 `status_code=0` 才算更新成功，`1` 为校验和错误，`2` 为解析或其他更新错误；工具会打印业务失败响应，但退出码 0 只代表 RPC 请求完成。只有健康监测提供状态查询，诊断和修复没有同名 GET 路由。
+
+<a id="configcenter-request"></a>
+### 11.1 configcenter-request-sylixos：上电一致性检查客户端
+
+源码：`cmd/configcenter_request`。本工具调用远端配置中心，不调用本地配置 Hub。以下 `192.168.1.10:3005` 是示例，替换为实际配置中心地址：
+
+```sh
+./configcenter-request-sylixos -addr 192.168.1.10:3005 -operation check -config-id 0x10 -config-file ./fault-diagnosis/configs/fault_trees_multi_template.json
+./configcenter-request-sylixos -addr 192.168.1.10:3005 -operation check -config-id 0x11 -config-file ./fault-recovery/configs/recovery_plan_mapping_template.json
+```
+
+程序发送 SET `/rec_microservice`，请求只有 `config_id` 和 `checksum` 两个字段；校验和一致时返回 RPC 成功及 `{}` 或空正文，工具统一显示 `{}`。不一致时接收 checksum/config_data 两字段 JSON，验证 CRC 后显示该配置。兼容历史 compact_config 响应。它只检查和显示结果，不更新本地文件或业务实例。真正的上电同步由业务入口指定 `-config-center-addr` 并保持 `-config-sync=true` 自动完成。
+
+阈值落盘包含本地 `_meta`，检查该模块时应从 `/fault_tolerance/health_monitor/get_status_rpc` 读取 `current_checksum`，再使用 `-checksum`，不要直接对已持久化的 `thresholds.json` 计算 CRC。认证用 `-password`，超时用 `-timeout`。配置测试仅需 `-operation check`，不需要 global/routing；完整步骤和验收表见 [配置更新与上电检查](CONFIG_BOARD_TEST.md)。
 
 <a id="repair-microservice"></a>
 ## 12. repair-microservice-sylixos：修复转发服务

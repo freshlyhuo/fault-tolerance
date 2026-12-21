@@ -93,9 +93,21 @@ func moduleSubscriptions(o configsub.Options, modules ...string) ([]subscription
 
 func (s subscription) handler(apply func([]byte) error) func([]byte) error {
 	return func(payload []byte) error {
-		var update hm.UpdateConfigRequest
-		if err := json.Unmarshal(payload, &update); err != nil {
+		// The center's publication has no message version. Decode its wire
+		// fields separately from the internal update request.
+		var publication struct {
+			ModuleName string `json:"module_name"` // Legacy shared topics only.
+			Checksum   string `json:"checksum"`
+			ConfigData string `json:"config_data"`
+		}
+		if err := json.Unmarshal(payload, &publication); err != nil {
 			return fmt.Errorf("decode configuration publication: %w", err)
+		}
+		update := hm.UpdateConfigRequest{
+			ModuleName: publication.ModuleName,
+			Version:    "UNVERSIONED", // Internal adapter marker, never a center field.
+			Checksum:   publication.Checksum,
+			ConfigData: publication.ConfigData,
 		}
 
 		// New publications identify their module by the exact subscribed topic.
@@ -107,9 +119,6 @@ func (s subscription) handler(apply func([]byte) error) func([]byte) error {
 			if update.ModuleName == module {
 				if strings.TrimSpace(update.Checksum) == "" || strings.TrimSpace(update.ConfigData) == "" {
 					return fmt.Errorf("publication requires checksum and config_data")
-				}
-				if update.Version == "" {
-					update.Version = "UNVERSIONED"
 				}
 				normalized, err := json.Marshal(update)
 				if err != nil {

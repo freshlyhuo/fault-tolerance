@@ -306,7 +306,7 @@
 
 | 目录或文件 | 用途 |
 | --- | --- |
-| `build/board_fault_tolerance/` | 当前 12 个 SylixOS ARM64 程序、配置、离线指南和校验和 |
+| `build/board_fault_tolerance/` | 当前 13 个 SylixOS ARM64 程序、配置、离线指南和校验和 |
 | `build/repair_microservice/` | 生产微服务修复镜像及配套客户端 |
 | `build/repair_microservice_test/` | 修复测试镜像、模拟目标镜像及测试驱动 |
 | `build/repair_microservice_test_host/run.*/` | 主机测试报告、日志、运行配置和去重记录；不用于上板 |

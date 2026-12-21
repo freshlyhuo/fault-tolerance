@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,9 +65,9 @@ func TestSynchronize_AppliesCompactConfigurationWithoutMessageVersion(t *testing
 
 func TestSynchronize_UnchangedDoesNotResetRuntime(t *testing.T) {
 	const data = `{"value":1}`
-	for _, raw := range [][]byte{nil, []byte(data)} {
+	for _, raw := range [][]byte{nil, []byte(data), []byte("{\n  \"value\": 1\n}\n")} {
 		f := &fetchStub{fetch: func(hm.RecMicroServiceRequest) ([]byte, error) { return raw, nil }}
-		fn := synchronize(configsub.Options{SyncTimeout: time.Second}, []target{{module: "target", id: "id", status: func() (string, string) { return "V1", checksumHex([]byte(data)) }}}, func() fetcher { return f })
+		fn := synchronize(configsub.Options{SyncTimeout: time.Second}, []target{{module: "target", id: "id", status: func() (string, string) { return "V1", strings.ToLower(checksumHex([]byte(data))) }}}, func() fetcher { return f })
 		if err := fn(context.Background(), func([]byte) error { t.Fatal("unchanged configuration reapplied"); return nil }); err != nil {
 			t.Fatal(err)
 		}

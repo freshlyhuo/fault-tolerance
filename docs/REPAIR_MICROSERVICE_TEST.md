@@ -111,6 +111,14 @@ ecsc pack fault_repair_microservice_test -t fault_repair_microservice_test:lates
 
 旧 `.tar.gz` 文件只是历史 Bundle 归档，不是此流程生成的镜像，不能通过改后缀变为 ECSC 镜像。向 ECSM 上传新的 `.tar` 文件；不要在板上按 Bundle 布局解压它们。打包脚本不执行镜像上传或容器部署。
 
+### 启动后立即退出，无法进入容器
+
+若日志出现 `read /etc/repair-services.json: function not implemented`，先处理配置读取失败，服务还未监听 4552，无需尝试更换端口。新构建已通过 Go overlay 修正 read/pread 把零返回值 EOF 当作错误的路径；真实负返回值的读取错误仍保留。新错误日志包含启动阶段和配置读取字节数，实际板端原因仍需用新镜像验证。
+
+修复镜像和模拟目标镜像均已补充 `/etc/profile`，用于解决 Shell 的 `environment variables load from /etc/profile fail` 缺文件提示。环境变量仍由镜像运行配置提供。
+
+容器随主进程退出时，在开发机执行 `sh scripts/build_repair_microservice_test.sh`，重新上传并部署本节列出的两个 `.tar`，核对部署摘要后查看启动日志即可，不要求在已停止容器内执行命令。生产镜像使用 `sh scripts/build_repair_microservice.sh`。替换镜像前保留已有 `/var/lib/repair/dispatch.jsonl`，不得通过清空去重日志解决启动失败。
+
 ## 板上部署与运行
 
 1. 确认两个容器间的可达地址。默认修复容器监听 `0.0.0.0:4552`，目标模拟容器监听 `0.0.0.0:4553`。

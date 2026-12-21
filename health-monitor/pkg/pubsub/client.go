@@ -455,6 +455,7 @@ func toBusinessDataWithSampled(payload Payload, sampledValues map[string]bool) (
 			temps[i] = floatValue(payload.Values, fmt.Sprintf("TMEZD%05dcjb_ThermalTemp", 1066+i), fmt.Sprintf("ThermalTemp%d", i+1))
 		}
 		return &model.ThermalMetrics{
+			SampledValues:           sampledValues,
 			Timestamp:               payload.Timestamp,
 			ThermalTemps:            temps,
 			BatteryTemp1:            floatValue(payload.Values, "TMEZD01084_BatteryTemp1", "BatteryTemp1"),

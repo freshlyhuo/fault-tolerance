@@ -63,14 +63,14 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		var compact *string
-		if raw != nil {
-			value := string(raw)
-			compact = &value
+		if raw == nil {
+			response = struct{}{}
+		} else {
+			response = struct {
+				Checksum   string `json:"checksum"`
+				ConfigData string `json:"config_data"`
+			}{"0x" + crc16Hex(raw), string(raw)}
 		}
-		response = struct {
-			CompactConfig *string `json:"compact_config"`
-		}{compact}
 	case "global":
 		raw, err := c.GetGlobalConfigContext(ctx, *itemID, *size)
 		if err != nil {
@@ -107,5 +107,5 @@ func crc16Hex(raw []byte) string {
 			}
 		}
 	}
-	return fmt.Sprintf("%04X", crc)
+	return fmt.Sprintf("%04x", crc)
 }

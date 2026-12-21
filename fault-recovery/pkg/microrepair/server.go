@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"os"
 
+	server "fault-tolerance/internal/vsoaserver"
+
 	"github.com/acoinfo/vsoa/protocol"
-	"github.com/acoinfo/vsoa/server"
 )
 
 func (s *Service) NewServer() (*server.Server, error) {

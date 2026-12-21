@@ -26,12 +26,15 @@ import (
 	"go.uber.org/zap"
 	healthBusiness "health-monitor/pkg/business"
 	healthConfigRPC "health-monitor/pkg/configrpc"
+	"health-monitor/pkg/datacenter"
 	healthPubSub "health-monitor/pkg/pubsub"
 	healthState "health-monitor/pkg/state"
 )
 
 func main() {
 	configSubscription := configsub.RegisterFlags(flag.CommandLine)
+	dataCenter := datacenter.RegisterFlags(flag.CommandLine)
+	configOnly := flag.Bool("config-only", false, "仅测试配置更新和上电检查；关闭遥测采集、仿真修复反馈及诊断数量验收")
 	diagnosisConfigPath := flag.String("diagnosis-config", "./fault-diagnosis/configs/fault_trees_multi_template.json", "故障树配置文件路径")
 	hardwarePubSubAddr := flag.String("hardware-pubsub-addr", healthPubSub.DefaultAddress, "硬件指标VSOA发布订阅服务地址")
 	hardwarePubSubURL := flag.String("hardware-pubsub-url", healthPubSub.DefaultURL, "硬件指标VSOA发布订阅URL")
@@ -44,12 +47,26 @@ func main() {
 	simRepairFeedback := flag.Bool("sim-repair-feedback", true, "容器指令成功后通知硬件仿真发布器刷新测试状态")
 	simRepairFeedbackURL := flag.String("sim-repair-feedback-url", defaultRepairFeedbackURL, "硬件仿真修复反馈RPC URL")
 	simRepairFeedbackTimeout := flag.Duration("sim-repair-feedback-timeout", 500*time.Millisecond, "硬件仿真修复反馈RPC超时时间")
-	timeout := flag.Duration("timeout", 30*time.Second, "测试超时时间，0表示不启用超时")
+	timeout := flag.Duration("timeout", 30*time.Second, "测试超时时间，0表示不启用超时；config-only模式默认不超时")
 	logLevel := flag.String("log-level", "info", "诊断日志级别 (debug/info/warn/error)")
 	scenario := flag.String("scenario", "", "当前测试场景，用于输出端到端修复时间")
 	planOnly := flag.Bool("plan-only", false, "仅输出匹配的修复计划，不调用修复容器或执行复检")
 	flag.Parse()
-	if *planOnly {
+	if *configOnly {
+		dataCenter.Enabled = false
+		*planOnly = true
+		*exitAfterDiagnoses = 0
+		timeoutSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "timeout" {
+				timeoutSet = true
+			}
+		})
+		if !timeoutSet {
+			*timeout = 0
+		}
+	}
+	if *planOnly || dataCenter.Enabled {
 		*simRepairFeedback = false
 	}
 
@@ -181,45 +198,79 @@ func main() {
 		os.Exit(1)
 	}
 
-	pubsubClient := healthPubSub.NewClient(healthPubSub.Option{
-		Address:  *hardwarePubSubAddr,
-		URL:      *hardwarePubSubURL,
-		Password: *hardwarePubSubPassword,
-	}, dispatcher)
-	if err := pubsubClient.Start(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "启动健康监测PubSub客户端失败: %v\n", err)
-		os.Exit(1)
+	if !*configOnly && dataCenter.Enabled {
+		stop, err := datacenter.Start(ctx, *dataCenter, dispatcher, func(err error) {
+			fmt.Fprintf(os.Stderr, "[数据中心] 采集失败，下周期重试: %v\n", err)
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "启动数据中心采集失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer stop()
+	} else if !*configOnly {
+		pubsubClient := healthPubSub.NewClient(healthPubSub.Option{
+			Address:  *hardwarePubSubAddr,
+			URL:      *hardwarePubSubURL,
+			Password: *hardwarePubSubPassword,
+		}, dispatcher)
+		if err := pubsubClient.Start(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "启动健康监测PubSub客户端失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer pubsubClient.Close()
 	}
-	defer pubsubClient.Close()
 
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	fmt.Println("========== 软件容错测试 ==========")
-	if *planOnly {
+	if *configOnly {
+		fmt.Println("运行模式: config-only（仅配置更新和上电检查）")
+	} else if *planOnly {
 		fmt.Println("运行模式: plan-only（只输出计划，未执行修复）")
 	}
 	fmt.Printf("故障树配置: %s\n", *diagnosisConfigPath)
 	fmt.Printf("故障码处置程序映射配置: %s\n", recovery.ResolvePlanConfigPath(*recoveryPlanConfig))
-	fmt.Printf("硬件PubSub: %s %s\n", *hardwarePubSubAddr, *hardwarePubSubURL)
+	if *configOnly {
+		fmt.Println("遥测采集: 已关闭（硬件PubSub及数据中心）")
+		fmt.Println("仿真修复反馈: 已关闭")
+		if *timeout > 0 {
+			fmt.Printf("配置测试时长: %s\n", *timeout)
+		} else {
+			fmt.Println("配置测试时长: 不限，按 Ctrl+C 停止")
+		}
+	} else if dataCenter.Enabled {
+		fmt.Printf("数据中心: %s，实例=%s，周期=%s\n", dataCenter.Address, dataCenter.Instance, dataCenter.Interval)
+	} else {
+		fmt.Printf("硬件PubSub: %s %s\n", *hardwarePubSubAddr, *hardwarePubSubURL)
+	}
 	if *simRepairFeedback {
 		fmt.Printf("仿真修复反馈: %s %s\n", *hardwarePubSubAddr, *simRepairFeedbackURL)
 	}
 	if strings.TrimSpace(*scenario) != "" {
 		fmt.Printf("测试场景: %s\n", *scenario)
 	}
-	fmt.Printf("自动退出诊断数: %d\n", *exitAfterDiagnoses)
-	fmt.Println("等待硬件指标、告警和诊断结果...")
+	if *configOnly {
+		fmt.Println("等待配置更新与上电一致性检查...")
+	} else {
+		fmt.Printf("自动退出诊断数: %d\n", *exitAfterDiagnoses)
+		fmt.Println("等待硬件指标、告警和诊断结果...")
+	}
 	fmt.Println("================================================")
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case <-ctx.Done():
-		if ctx.Err() == context.DeadlineExceeded {
+		if ctx.Err() == context.DeadlineExceeded && !*configOnly {
 			fmt.Fprintf(os.Stderr, "FAIL: 等待诊断结果超时，已收到 %d 条诊断\n", atomic.LoadInt32(&diagnosisCount))
 			os.Exit(1)
 		}
 	case sig := <-sigCh:
 		fmt.Printf("\n收到退出信号: %s\n", sig)
 		cancel()
+	}
+	if *configOnly {
+		fmt.Println("配置测试模式已结束")
+		return
 	}
 
 	if *exitAfterDiagnoses > 0 && atomic.LoadInt32(&diagnosisCount) < int32(*exitAfterDiagnoses) {

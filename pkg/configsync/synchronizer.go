@@ -31,7 +31,8 @@ type fetcher interface {
 }
 
 // NewSynchronizer checks compact local JSON against the configuration center.
-// A null compact_config means the local configuration already matches.
+// A successful empty RPC body (or compatible null/empty compact_config) means
+// the local configuration already matches.
 func NewSynchronizer(o configsub.Options, modules ...string) configsub.SyncFunc {
 	if !o.SyncOnConnect {
 		return nil
@@ -99,7 +100,7 @@ func synchronize(o configsub.Options, targets []target, newFetcher func() fetche
 			}
 			data := compact.String()
 			remoteChecksum := checksumHex([]byte(data))
-			if remoteChecksum == checksum {
+			if strings.EqualFold(remoteChecksum, strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(checksum)), "0X")) {
 				continue
 			}
 			// The consistency response is the configuration file itself, without an
