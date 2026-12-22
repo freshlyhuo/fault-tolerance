@@ -243,3 +243,26 @@ func TestFieldKind_RejectsTruncationAndOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestAdapter_StartupUsesSourceTimes(t *testing.T) {
+	a, sm := testAdapter(t)
+	now := time.Now()
+	stamp := now.UnixMilli() - 5000
+	const id = "YW-power-TMEZD01247_LoadCurrent_K50001"
+	current := func(at int64, value string) Sample { return sample("power.TMEZD01247_LoadCurrent", 2, value, stamp+at) }
+	cmd := sample("power.SendCmd_K50001", 1, "1", stamp+2000)
+	process(t, a, now, current(0, "0.5"))
+	process(t, a, now, cmd, current(1900, "1.0"))
+	process(t, a, now, cmd, current(2000, "1.0"))
+	if _, exists := sm.GetAlertStateWithExists(id); exists {
+		t.Fatal("pre-command or simultaneous sample evaluated")
+	}
+	process(t, a, now, cmd, current(2100, "1.03"))
+	if !sm.GetAlertState(id) {
+		t.Fatal("missed low increment")
+	}
+	process(t, a, now, current(2200, "1.2"))
+	if sm.GetAlertState(id) {
+		t.Fatal("missed recovery")
+	}
+}

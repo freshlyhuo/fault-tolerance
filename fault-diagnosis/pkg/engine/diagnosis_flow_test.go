@@ -318,3 +318,34 @@ func TestStarTrackersShareOneRecoveryUntilBothResolve(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupCurrent_RoutesOnlyToCommandedDevice(t *testing.T) {
+	const prefix = "YW-power-TMEZD01247_LoadCurrent_"
+	for _, tc := range []struct{ cmd, tree, missing string }{
+		{"K50003", "TREE-011", "YW-comm-Com_No_telemetry_count"},
+		{"K50001", "TREE-017", "YW-AttitudeOrbitControl-GNSS_No_telemetry_count"},
+		{"K51001", "TREE-019", "YW-AttitudeOrbitControl-Gyroscope_No_telemetry_count"},
+		{"K51007", "TREE-025", "YW-MomentumWheel-MomentumWheel_No_telemetry_count"},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			eng := newEngineFromCurrentConfig(t)
+			results := make(chan *models.DiagnosisResult, 8)
+			eng.SetCallback(func(d *models.DiagnosisResult) { results <- d })
+			id := prefix + tc.cmd
+			targets := eng.alertToEngines[id]
+			if len(targets) != 1 || targets[0].faultTree.FaultTreeID != tc.tree {
+				t.Fatalf("wrong routing for %s", id)
+			}
+			eng.ProcessAlert(&models.AlertEvent{AlertID: id, Status: models.AlertStatusFiring})
+			assertNoDiagnosis(t, results)
+			eng.ProcessAlert(&models.AlertEvent{AlertID: tc.missing, Status: models.AlertStatusFiring})
+			if result := nextDiagnosis(t, results); result.FaultTreeID != tc.tree {
+				t.Fatalf("got %s, want %s", result.FaultTreeID, tc.tree)
+			}
+			eng.ProcessAlert(&models.AlertEvent{AlertID: id, Status: models.AlertStatusResolved})
+			if result := nextDiagnosis(t, results); result.FaultTreeID != tc.tree || result.Metadata["status"] != "RESOLVED" {
+				t.Fatalf("unexpected recovery: %+v", result)
+			}
+		})
+	}
+}

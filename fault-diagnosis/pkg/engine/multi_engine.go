@@ -46,13 +46,8 @@ func NewMultiDiagnosisEngine(faultTrees []*models.FaultTree, logger *zap.Logger)
 
 		m.engines = append(m.engines, eng)
 
-		seenAlerts := make(map[string]struct{})
-		for _, basicEvent := range faultTree.BasicEvents {
-			if _, exists := seenAlerts[basicEvent.AlertID]; exists {
-				continue
-			}
-			seenAlerts[basicEvent.AlertID] = struct{}{}
-			m.alertToEngines[basicEvent.AlertID] = append(m.alertToEngines[basicEvent.AlertID], eng)
+		for id := range eng.alertToEvent {
+			m.alertToEngines[id] = append(m.alertToEngines[id], eng)
 		}
 	}
 

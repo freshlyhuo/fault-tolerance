@@ -137,7 +137,13 @@ func faultCodeForAlertID(alertID string) string {
 		return "YW-RG-ZD-3"
 	case "YW-power-TMEZD01100cjb_ThermalRefVoltage":
 		return "YW-RG-ZD-4"
-	case "YW-power-TMEZD01247_LoadCurrent":
+	case "YW-power-TMEZD01247_LoadCurrent_K50001":
+		return "YW-O2-CS-7"
+	case "YW-power-TMEZD01247_LoadCurrent_K51001":
+		return "YW-O2-CS-9"
+	case "YW-power-TMEZD01247_LoadCurrent_K51007":
+		return "YW-O2-CS-15"
+	case "YW-power-TMEZD01247_LoadCurrent_K50003":
 		return "YW-O2-CS-1"
 	case "YW-thermal-TMEZD01121_PlatformHeater":
 		return "YW-RG-ZD-5"
@@ -209,7 +215,6 @@ func CheckPowerThresholdsWithState(metrics *model.PowerMetrics, sm *state.StateM
 	busMin, busMax := rangeOrDefault(tc.Power.TMEZD01096CjBBusVolt, 21.0, 29.4)
 	cpuMin, cpuMax := rangeOrDefault(tc.Power.TMEZD01011CjBCPUVolt, 3.1, 3.5)
 	thermalRefMin, thermalRefMax := rangeOrDefault(tc.Power.TMEZD01100CjBThermalRef, 4.5, 5.5)
-	loadMin, loadMax := rangeOrDefault(tc.Power.TMEZD01247LoadCurrent, 0.5, 5.0)
 
 	if metricSampled(metrics.SampledValues, "TMEZD01011cjb_CPUVoltage", "CPUVoltage") {
 		isFiring := metrics.CPUVoltage < cpuMin || metrics.CPUVoltage > cpuMax
@@ -246,13 +251,15 @@ func CheckPowerThresholdsWithState(metrics *model.PowerMetrics, sm *state.StateM
 			fmt.Sprintf("热敏基准电压已恢复正常: %.2fV", metrics.ThermalRefVoltage),
 			metrics.ThermalRefVoltage, nil, now)
 	}
-	if metrics.SampledValues == nil || metrics.SampledValues["TMEZD01247_LoadCurrent"] || metrics.SampledValues["LoadCurrent"] {
-		isFiring := metrics.LoadCurrent < loadMin || metrics.LoadCurrent > loadMax
-		alerts = appendAlert(alerts, sm,
-			"YW-power-TMEZD01247_LoadCurrent", "LoadCurrent", isFiring,
-			fmt.Sprintf("负载电流异常: %.2fA (正常[%.2f,%.2f]A)", metrics.LoadCurrent, loadMin, loadMax),
-			fmt.Sprintf("负载电流已恢复正常: %.2fA", metrics.LoadCurrent),
-			metrics.LoadCurrent, nil, now)
+	if sm != nil {
+		for _, result := range sm.CheckStartupCurrent(metrics) {
+			id := "YW-power-TMEZD01247_LoadCurrent_" + result.Command
+			delta := result.After - result.Before
+			detail := fmt.Sprintf("%s 加电前 %.4fA，加电后 %.4fA，增量 %.4fA", result.Command, result.Before, result.After, delta)
+			alerts = appendAlert(alerts, sm, id, "LoadCurrent", result.Low, detail+"，增量小于 0.1A", detail+"，增量已达 0.1A", result.After, map[string]interface{}{
+				"command": result.Command, "before_a": result.Before, "after_a": result.After, "delta_a": delta,
+			}, now)
+		}
 	}
 
 	return alerts

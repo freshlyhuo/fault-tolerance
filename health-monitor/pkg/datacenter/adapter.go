@@ -112,6 +112,7 @@ func (a *Adapter) Process(ctx context.Context, samples []Sample, now time.Time) 
 		}
 		switch data := bm.Data.(type) {
 		case *model.PowerMetrics:
+			data.SourceTimesMS = g.stamps
 			data.SampledValues = g.sampled
 		case *model.ThermalMetrics:
 			data.SampledValues = g.sampled

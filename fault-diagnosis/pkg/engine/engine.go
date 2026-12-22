@@ -63,6 +63,25 @@ func NewDiagnosisEngine(faultTree *models.FaultTree, logger *zap.Logger) (*Diagn
 	return engine, nil
 }
 
+// 旧配置的四个开机故障共用一个电流告警。按指令隔离运行时节点，
+// 让诊断路由和修复复检表达式引用同一台设备，保持配置中心原文及校验和不变。
+func startupCurrentAlertID(treeID, id string) string {
+	if id != "YW-power-TMEZD01247_LoadCurrent" {
+		return id
+	}
+	switch treeID {
+	case "TREE-011":
+		return id + "_K50003"
+	case "TREE-017":
+		return id + "_K50001"
+	case "TREE-019":
+		return id + "_K51001"
+	case "TREE-025":
+		return id + "_K51007"
+	}
+	return id
+}
+
 // buildTree 构建故障树运行时结构
 func (e *DiagnosisEngine) buildTree() error {
 	// 1. 创建所有基本事件节点
@@ -72,12 +91,12 @@ func (e *DiagnosisEngine) buildTree() error {
 			Name:        basicEvent.Name,
 			Description: basicEvent.Description,
 			IsBasic:     true,
-			AlertID:     basicEvent.AlertID,
+			AlertID:     startupCurrentAlertID(e.faultTree.FaultTreeID, basicEvent.AlertID),
 			State:       models.StateFalse,
 			Children:    make([]*models.EventNode, 0),
 		}
 		e.eventNodes[basicEvent.EventID] = node
-		e.alertToEvent[basicEvent.AlertID] = basicEvent.EventID
+		e.alertToEvent[node.AlertID] = basicEvent.EventID
 
 		// 初始化状态为假
 		e.stateManager.SetState(basicEvent.EventID, models.StateFalse)

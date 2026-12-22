@@ -107,7 +107,9 @@ type PowerMetrics struct {
 	ThermalRefVoltage float64 // TMEZD01100: 热敏基准电压, 正常[4.5, 5.5]V
 
 	// 电流类指标
-	LoadCurrent float64 // TMEZD01247: 负载电流, 正常[0.5, 5]A
+	LoadCurrent     float64          // TMEZD01247: 负载电流（A）
+	StartupCommands map[string]bool  // 本次采样的加电指令标志，键为指令码
+	SourceTimesMS   map[string]int64 // 数据中心各字段源时间，发布订阅使用报文时间
 
 	// 设备上电状态类指标，true=on，false=off
 	CommunicationPowerStatus bool  // Communication_power_status

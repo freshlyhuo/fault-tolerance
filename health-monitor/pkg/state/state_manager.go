@@ -26,6 +26,7 @@ const (
 
 // StateManager 状态管理器
 type StateManager struct {
+	startup startupCurrentState
 	// 实时状态存储（最新值）
 	latestStates      map[string]Metric
 	latestVersions    map[string]uint64

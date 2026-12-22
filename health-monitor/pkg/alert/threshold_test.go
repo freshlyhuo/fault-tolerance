@@ -669,27 +669,54 @@ func TestCheckActuatorThresholdsClearsCommandOnlyWhenAllWheelsNormal(t *testing.
 	}
 }
 
-func TestPowerLoadFreshnessSkipsUnsampledMergedValue(t *testing.T) {
+func TestPowerLoad_CommandIncrementAndFreshness(t *testing.T) {
+	const id = "YW-power-TMEZD01247_LoadCurrent_K50003"
 	sm, err := state.NewStateManager()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sm.Close()
-	metrics := &model.PowerMetrics{LoadCurrent: 0, SampledValues: map[string]bool{"TMEZD01247_LoadCurrent": true}}
-	CheckPowerThresholdsWithState(metrics, sm)
-	_, _, before := sm.AlertEvaluationSnapshot()
-	metrics.SampledValues = map[string]bool{"Communication_power_status": true}
-	CheckPowerThresholdsWithState(metrics, sm)
-	_, _, after := sm.AlertEvaluationSnapshot()
-	id := "YW-power-TMEZD01247_LoadCurrent"
-	if before[id] == 0 || after[id] != before[id] {
-		t.Fatal("unsampled load must not advance freshness")
+	var ts int64
+	check := func(amps float64, sampled bool, cmd map[string]bool) []*model.AlertEvent {
+		ts++
+		return CheckPowerThresholdsWithState(&model.PowerMetrics{Timestamp: ts, LoadCurrent: amps, SampledValues: map[string]bool{"TMEZD01247_LoadCurrent": sampled}, StartupCommands: cmd}, sm)
 	}
-	metrics.SampledValues = map[string]bool{"TMEZD01247_LoadCurrent": true}
-	CheckPowerThresholdsWithState(metrics, sm)
+	on := map[string]bool{"K50003": true}
+	off := map[string]bool{"K50003": false}
+	check(0, false, on)
+	check(0, true, nil)
+	check(9, true, off)
+	check(1.1, true, nil)
+	check(0, false, on)
+	if _, exists := sm.GetAlertStateWithExists(id); exists {
+		t.Fatal("no judgment before a valid pair")
+	}
+	if !hasAlert(check(1.15, true, on), id) {
+		t.Fatal("0.05A increment must fire")
+	}
+	_, _, before := sm.AlertEvaluationSnapshot()
+	check(2, false, nil)
+	_, _, after := sm.AlertEvaluationSnapshot()
+	if before[id] == 0 || after[id] != before[id] {
+		t.Fatal("cached current advanced recheck")
+	}
+	if got := check(1.15, true, on); len(got) != 0 {
+		t.Fatal("duplicate alarm")
+	}
 	_, _, after = sm.AlertEvaluationSnapshot()
 	if after[id] <= before[id] {
-		t.Fatal("deduplicated load judgment must advance freshness")
+		t.Fatal("new sample must advance recheck")
+	}
+	if !hasResolvedAlert(check(1.2, true, on), id) {
+		t.Fatal("exactly 0.1 A should recover")
+	}
+	if got := check(0.1, true, on); len(got) != 0 {
+		t.Fatal("steady high flag rearmed")
+	}
+	check(1, true, off)
+	check(0, false, on)
+	if !hasAlert(check(0.8, true, nil), id) {
+		t.Fatal("drop must not count as increase")
 	}
 }
 

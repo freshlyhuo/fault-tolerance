@@ -365,3 +365,21 @@ func TestWheelTelemetryIdentifiersDriveEachAxisAlert(t *testing.T) {
 		})
 	}
 }
+
+func TestClient_StartupCommandIsNotReplayedFromCache(t *testing.T) {
+	c := NewClient(Option{}, nil)
+	for i, values := range []map[string]interface{}{
+		{"TMEZD01247_LoadCurrent": 1.0},
+		{"SendCmd_K51007": 1},
+		{"TMEZD01247_LoadCurrent": 1.05},
+	} {
+		b, err := c.DecodeMessages(publishMessage(t, Payload{Component: "power", Timestamp: int64(100 + i), Values: values}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := b[0].Data.(*model.PowerMetrics)
+		if p.StartupCommands["K51007"] != (i == 1) {
+			t.Fatalf("packet %d commands=%v", i, p.StartupCommands)
+		}
+	}
+}

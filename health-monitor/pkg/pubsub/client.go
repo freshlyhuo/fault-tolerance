@@ -431,14 +431,44 @@ func toBusinessData(payload Payload) (interface{}, error) {
 func toBusinessDataWithSampled(payload Payload, sampledValues map[string]bool) (interface{}, error) {
 	switch normalizeComponent(payload.Component) {
 	case "power":
+		if sampledValues == nil {
+			sampledValues = metricPresence(payload.Values)
+		}
+		var commands map[string]bool
+		for _, cmd := range []string{"K50003", "K50001", "K51001", "K51007"} {
+			key := "SendCmd_" + cmd
+			if !sampledValues[key] {
+				continue
+			}
+			if flag, ok := payload.Values[key].(bool); ok {
+				if commands == nil {
+					commands = make(map[string]bool)
+				}
+				commands[cmd] = flag
+			} else if n, ok := toFloat64(payload.Values[key]); ok && (n == 0 || n == 1) {
+				if commands == nil {
+					commands = make(map[string]bool)
+				}
+				commands[cmd] = n == 1
+			}
+		}
+		currentKey := "TMEZD01247_LoadCurrent"
+		if sampledValues["LoadCurrent"] && !sampledValues[currentKey] {
+			currentKey = "LoadCurrent"
+		}
+		current, valid := toFloat64(payload.Values[currentKey])
+		if !valid {
+			delete(sampledValues, currentKey)
+		}
 		return &model.PowerMetrics{
+			StartupCommands:          commands,
 			SampledValues:            sampledValues,
 			Timestamp:                payload.Timestamp,
 			BatteryVoltage:           floatValue(payload.Values, "TMEZD01095cjb_BatteryVoltage", "BatteryVoltage"),
 			BusVoltage:               floatValue(payload.Values, "TMEZD01096cjb_BusVoltage", "BusVoltage"),
 			CPUVoltage:               floatValue(payload.Values, "TMEZD01011cjb_CPUVoltage", "CPUVoltage"),
 			ThermalRefVoltage:        floatValue(payload.Values, "TMEZD01100cjb_ThermalRefVoltage", "ThermalRefVoltage"),
-			LoadCurrent:              floatValue(payload.Values, "TMEZD01247_LoadCurrent", "LoadCurrent"),
+			LoadCurrent:              current,
 			CommunicationPowerStatus: boolValue(payload.Values, "Communication_power_status", "CommunicationPowerStatus"),
 			GNSSAPowerStatus:         boolValue(payload.Values, "GNSSA_power_status", "GNSSAPowerStatus"),
 			GNSSBPowerStatus:         boolValue(payload.Values, "GNSSB_power_status", "GNSSBPowerStatus"),
@@ -564,7 +594,7 @@ func componentForMetricName(metric string) string {
 		"TMEZD01096cjb_BusVoltage",
 		"TMEZD01011cjb_CPUVoltage",
 		"TMEZD01100cjb_ThermalRefVoltage",
-		"TMEZD01247_LoadCurrent",
+		"TMEZD01247_LoadCurrent", "LoadCurrent", "SendCmd_K50003", "SendCmd_K50001", "SendCmd_K51001", "SendCmd_K51007",
 		"Communication_power_status",
 		"GNSSA_power_status",
 		"GNSSB_power_status",
