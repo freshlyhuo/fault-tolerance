@@ -2,13 +2,13 @@
 
 ## 接口依据与范围
 
-依据 [数据中心服务接入指南 v1.4](../数据中心/数据中心服务接入指南.md)（2026-11-17），健康检测作为数据消费方，通过 VSOA GET `/dc/query/latest` 拉取数据，服务默认地址 `127.0.0.1:33001`，服务标识 `data_center_server`。
+依据 [数据中心服务接入指南 v1.10](../数据中心/数据中心服务接入指南(1).md)（2026-12-21），健康检测作为数据消费方，通过 VSOA GET `/dc/query/latest` 拉取数据，服务默认地址 `127.0.0.1:33001`，服务标识 `data_center_server`。
 
-指南第 2.6 节只有分类前缀、条数和示例，**没有附完整的 108 项目录，也没有给出健康检测字段的逐项对应表**。完整远端目录需调用 GET `/dc/catalog/list`，请求 `{"limit":2000}`，从响应 `items[].metric_key / field_name / unit / sample_period_ms` 核实。本仓库数据中心目录只有指南，没有服务端源码、实际目录导出或可运行服务。
+按指南第 2.6 节的分类前缀和 [监测指标对应表](../数据中心/监测指标对应表.xlsx) 的“字段名”列精确匹配，区分大小写。Sheet1 展开十路温度后有 112 个字段，其中 `wheel_speed_tolerance` 明确无需数据中心提供，继续使用本地配置。接收端覆盖电源 13、热控 21、通信 22、姿轨控 42、动量轮 13 和 Sheet2 的 8 项资源指标，共 119 个键，另保留旧名称。按所属服务分类，发布方可以不同，例如 EPS 发布的 `communication.Com_ExpectedState` 和 `gnc.GNSS_ExpectedState`。
 
-本文下表列出**当前桥接代码支持的键名**，基于指南的“分类前缀 + 原字段名”规则及健康检测现有解析字段整理；并非已经核实的远端目录清单。表中“指南示例”表示指南明确出现过此键，其余均需联调时与实际目录核对。新增指标可以由数据中心自动登记，但登记不等于健康检测已实现相应告警规则。
+指南列出 108 项内置指标，条数与对应表有差异。联调时通过 GET `/dc/catalog/list` 和请求 `{"limit":2000}` 核实远端的 `metric_key`、单位及采样周期。接收端支持某字段不代表远端已发布该字段。
 
-支持供电、热控、通信、姿轨控、动量轮五类业务指标，复用 `Dispatcher → StateManager → Generator`；闭环集成入口可继续进入故障诊断及修复。`node/container/service` 不在本次业务监测链路中。配置中心订阅仍通过原配置通道工作。
+五类硬件指标复用现有监测、诊断与修复链路。容器、节点、服务指标按选定实例写入状态缓存，未新增告警规则。配置中心订阅仍通过原配置通道工作。
 
 ```mermaid
 flowchart LR
@@ -23,6 +23,19 @@ flowchart LR
 ## 启动方式
 
 以下命令从仓库根目录执行，使用 Go 1.25.0。地址替换为实际数据中心地址；本实现使用直接 TCP 地址 `host:port`，不做服务自动发现。
+
+### 单独读取最新值
+
+```sh
+go run ./cmd/data_center_query -addr 127.0.0.1:33001
+go run ./cmd/data_center_query -addr 127.0.0.1:33001 -metric-key power.TMEZD01095cjb_BatteryVoltage -instance default
+```
+
+板上将 `go run ./cmd/data_center_query` 换成 `./data-center-query-sylixos`。工具只发起一次 GET 查询，无需配置中心、监测、诊断或修复进程。默认超时 3 秒，可用 `-timeout 5s` 调整。需要认证时可指定 `-password`。省略 `-instance` 返回该指标所有实例，单独指定实例会报错。
+
+标准输出为包含 `count` 和 `items` 的 JSON，保留指标名、来源、实例、值及类型、两个毫秒时间戳和质量码。这里也显示未映射、过期或质量异常的样本。查询成功但无数据时 `count` 为 0。连接、协议或业务失败时错误输出到标准错误，退出码非零。达到 1000 条时快照可能被截断，请用 `-metric-key` 缩小范围。
+
+### 启动健康监测
 
 独立健康检测：
 
@@ -101,6 +114,7 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `instance` 与选定实例不一致 | 忽略，不与当前板卡合并 |
 | `quality != 0`、时间戳缺失/非正数、年龄超过最大值、比本地时间超前超过 5 秒 | 忽略，不触发或恢复告警 |
 | 未支持的键名、文本、null、类型不符或超出内部数值范围 | 忽略，不用零值替代；不会作为新样本 |
+| `-1` 缺测值 | 十路热控温度、两路蓄电池温度和通信 RSSI 按表忽略该值，开关与无符号计数按范围过滤。平台温度、轮速等其他有符号测量仍可取 -1 |
 | 同一归一化指标源时间戳重复或倒退 | 不作为新采样；接收时间更新、值改变但源时间不变也不会重复处理 |
 | 同一秒内的不同毫秒源时间 | 区分为不同采样；进入现有业务模型时才换算为 Unix 秒 |
 | 本轮仅部分字段有新值 | 只检查本轮新采样字段，其他仍有效的快照字段可作为期望状态等辅助输入 |
@@ -123,8 +137,9 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `communication.` | `comm` | `CommMetrics` |
 | `gnc.` | `attitude_orbit_control` | `AttitudeOrbitControlMetrics` |
 | `momentum_wheel.` | `momentum_wheel` | `ActuatorMetrics` |
+| `container.`、`node.`、`service.` | `container`、`node`、`service` | `ResourceMetrics` |
 
-表中类型为桥接后的内部类型：`float64` 推荐上游 `value_type=2`；整数使用 `value_type=1`，查询返回的 type 2 只有数值本身为整数且在范围内时也可接收；`bool` 接收 type 4 或整数 0/1。type 1 必须是整数字面量；type 2 的查询响应允许 `24` 这种数值输出，但**上游写入数据中心时仍须遵守指南的实数字面量规则**（例如 `24.0`）。
+开关及期望状态可使用布尔值或整数 0/1，内部整数状态将 true、false 转为 1、0。表中类型为桥接后的内部类型：`float64` 推荐上游 `value_type=2`；整数使用 `value_type=1`，查询返回的 type 2 只有数值本身为整数且在范围内时也可接收；`bool` 接收 type 4 或整数 0/1。type 1 必须是整数字面量；type 2 的查询响应允许 `24` 这种数值输出，但**上游写入数据中心时仍须遵守指南的实数字面量规则**（例如 `24.0`）。
 
 整数范围为 `uint8: 0..255`、`uint16: 0..65535`、`uint32: 0..4294967295`、`int16: -32768..32767`；超限或小数会丢弃，防止截断、回绕。动量轮转速现有模型是 `int16`，小数转速暂不支持。期望状态仍保持原规则的来源优先级；单位不做额外换算，应传入下表所示工程量。SNR/RSSI 的物理编码与阈值语义仍需双方确认。
 
@@ -138,8 +153,8 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `power.Gyroscope_power_status` | `PowerMetrics.GyroscopePowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
 | `power.MEMS_power_status` | `PowerMetrics.MEMSPowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
 | `power.MomentumWheel_power_status` | `PowerMetrics.MomentumWheelPowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
-| `power.StarTracker1_power_status` | `PowerMetrics.StarTracker1PowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
-| `power.StarTracker2_power_status` | `PowerMetrics.StarTracker2PowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
+| `power.StarTrackerl1_power_status` | `PowerMetrics.StarTracker1PowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
+| `power.StarTrackerl2_power_status` | `PowerMetrics.StarTracker2PowerStatus` | `bool` | 无（布尔状态） | 已接入状态缓存，供后续修复复检使用；目录待核实 |
 | `power.StarTrackerl_power_status` | `PowerMetrics.StarTrackerlPowerStatus` | `bool` | — | 状态接入/扩展，当前无专用告警规则；目录待核实 |
 | `power.TMEZD01011cjb_CPUVoltage` | `PowerMetrics.CPUVoltage` | `float64` | V | 已用于监测告警；目录待核实 |
 | `power.TMEZD01095cjb_BatteryVoltage` | `PowerMetrics.BatteryVoltage` | `float64` | V | 已用于监测告警；指南示例 |
@@ -155,16 +170,16 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `thermal.BatteryThermalTemp` | `ThermalMetrics.BatteryThermalTemp` | `float64` | ℃ | 已接入，故障树对应告警逻辑待补；目录待核实 |
 | `thermal.PlatformHeatingSwitch_ExpectedState` | `ThermalMetrics.PlatformHeatingExpected` | `bool` | 无（状态） | 监测判据输入；目录待核实 |
 | `thermal.PlatformThermalTemp` | `ThermalMetrics.PlatformThermalTemp` | `float64` | ℃ | 已接入，故障树对应告警逻辑待补；指南示例 |
-| `thermal.TMEZD01066cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[0]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01067cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[1]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01068cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[2]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01069cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[3]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01070cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[4]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01071cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[5]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01072cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[6]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01073cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[7]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01074cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[8]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
-| `thermal.TMEZD01075cjb_ThermalTemp` | `ThermalMetrics.ThermalTemps[9]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01066_ThermalTemps` | `ThermalMetrics.ThermalTemps[0]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01067_ThermalTemps` | `ThermalMetrics.ThermalTemps[1]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01068_ThermalTemps` | `ThermalMetrics.ThermalTemps[2]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01069_ThermalTemps` | `ThermalMetrics.ThermalTemps[3]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01070_ThermalTemps` | `ThermalMetrics.ThermalTemps[4]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01071_ThermalTemps` | `ThermalMetrics.ThermalTemps[5]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01072_ThermalTemps` | `ThermalMetrics.ThermalTemps[6]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01073_ThermalTemps` | `ThermalMetrics.ThermalTemps[7]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01074_ThermalTemps` | `ThermalMetrics.ThermalTemps[8]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
+| `thermal.TMEZD01075_ThermalTemps` | `ThermalMetrics.ThermalTemps[9]` | `float64` | ℃ | 已用于监测告警；目录待核实 |
 | `thermal.TMEZD01084_BatteryTemp1` | `ThermalMetrics.BatteryTemp1` | `float64` | ℃ | 已用于监测告警；目录待核实 |
 | `thermal.TMEZD01085_BatteryTemp2` | `ThermalMetrics.BatteryTemp2` | `float64` | ℃ | 已用于监测告警；目录待核实 |
 | `thermal.TMEZD01115_TankHeater` | `ThermalMetrics.TankHeaterSwitch` | `bool` | 无（布尔状态） | 已用于监测告警；目录待核实 |
@@ -222,8 +237,10 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `gnc.MEMS_ExpectedState` | `AttitudeOrbitControlMetrics.Values["MEMS_ExpectedState"]` | `uint8` | 无（状态） | 配置预留，当前未用于对应告警判定；目录待核实 |
 | `gnc.MEMS_No_telemetry_count` | `AttitudeOrbitControlMetrics.Values["MEMS_No_telemetry_count"]` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
 | `gnc.MEMS_SoftwareRecInstructionCount` | `AttitudeOrbitControlMetrics.Values["MEMS_SoftwareRecInstructionCount"]` | `uint32` | 次（无量纲计数） | 配置预留，当前未用于对应告警判定；目录待核实 |
-| `gnc.StarTracker1_No_telemetry_count` | `AttitudeOrbitControlMetrics.Values["StarTracker1_No_telemetry_count"]` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
-| `gnc.StarTracker2_No_telemetry_count` | `AttitudeOrbitControlMetrics.Values["StarTracker2_No_telemetry_count"]` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
+| `gnc.StarTrackerl1_ExpectedState` | `AttitudeOrbitControlMetrics.Values["StarTracker1_ExpectedState"]` | `0/1` | 无 | 状态缓存 |
+| `gnc.StarTrackerl1_No_telemetry_count` | `AttitudeOrbitControlMetrics.Values["StarTracker1_No_telemetry_count"]` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
+| `gnc.StarTrackerl2_ExpectedState` | `AttitudeOrbitControlMetrics.Values["StarTracker2_ExpectedState"]` | `0/1` | 无 | 状态缓存 |
+| `gnc.StarTrackerl2_No_telemetry_count` | `AttitudeOrbitControlMetrics.Values["StarTracker2_No_telemetry_count"]` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
 | `gnc.StarTrackerl_CommandSeriaPortCount` | `AttitudeOrbitControlMetrics.Values["StarTrackerl_CommandSeriaPortCount"]` | `uint32` | 次（无量纲计数） | 配置预留，当前未用于对应告警判定；目录待核实 |
 | `gnc.StarTrackerl_CorrectRecInstructionCount` | `AttitudeOrbitControlMetrics.Values["StarTrackerl_CorrectRecInstructionCount"]` | `uint32` | 次（无量纲计数） | 配置预留，当前未用于对应告警判定；目录待核实 |
 | `gnc.StarTrackerl_ExpectedState` | `AttitudeOrbitControlMetrics.Values["StarTrackerl_ExpectedState"]` | `uint8` | — | 状态接入/扩展，当前无专用告警规则；目录待核实 |
@@ -263,6 +280,20 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `momentum_wheel.TMEZD01014_FrameHeaderErrorCount` | `ActuatorMetrics.FrameHeaderErrorCount` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
 | `momentum_wheel.TMEZD01015_FrameLengthErrorCount` | `ActuatorMetrics.FrameLengthErrorCount` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
 | `momentum_wheel.TMEZD01016_ResetCount` | `ActuatorMetrics.ResetCount` | `uint32` | 次（无量纲计数） | 已用于监测告警；目录待核实 |
+| `momentum_wheel.MomentumWheel_ExpectedState` | `ActuatorMetrics.ExpectedState` | `*int` | 无 | 状态缓存 |
+| `momentum_wheel.MomentumWheel_SoftwareRecInstructionCount` | `ActuatorMetrics.SoftwareRecInstructionCount` | `uint32` | 次 | 状态缓存 |
+| `momentum_wheel.MomentumWheel_CorrectRecInstructionCount` | `ActuatorMetrics.CorrectRecInstructionCount` | `uint32` | 次 | 状态缓存 |
+| `momentum_wheel.MomentumWheel_CommandSeriaPortCount` | `ActuatorMetrics.CommandSerialPortCount` | `uint32` | 次 | 状态缓存 |
+
+### 容器、节点和服务
+
+从 `StateManager.QueryHistory` 按组件 ID 查询，`ResourceMetrics.Values` 以点号后的原字段名保存值。缺测字段不填零，使用率沿用上游单位。
+
+| 组件 ID | 数据中心 `metric_key` |
+| --- | --- |
+| `container` | `container.cpu_usage`、`container.memory_usage`、`container.disk_usage` |
+| `node` | `node.cpu_usage`、`node.memory_usage`、`node.disk_usage` |
+| `service` | `service.require_healthy`、`service.instance_online_min` |
 
 ### 兼容名称映射
 
@@ -270,7 +301,7 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 
 | 数据中心兼容键名 | 归一化后的健康检测载荷字段 | 说明 |
 | --- | --- | --- |
-| `communication.Com_ExpectedState` | `SerialStatus` | 本接口兼容名称，远端目录待核实 |
+| `communication.Com_ExpectedState` | `SerialStatus` | 对应表字段，远端目录待核实 |
 | `communication.FrameHeaderErrorCount` | `TMEZD01047_FrameHeaderErrorCount` | 本接口兼容名称，远端目录待核实 |
 | `communication.FrameLengthErrorCount` | `TMEZD01048_FrameLengthErrorCount` | 本接口兼容名称，远端目录待核实 |
 | `communication.NoTelemetryCount` | `Com_No_telemetry_count` | 本接口兼容名称，远端目录待核实 |
@@ -325,10 +356,22 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 | `thermal.ThermalTemp7` | `TMEZD01072cjb_ThermalTemp` | 本接口兼容名称，远端目录待核实 |
 | `thermal.ThermalTemp8` | `TMEZD01073cjb_ThermalTemp` | 本接口兼容名称，远端目录待核实 |
 | `thermal.ThermalTemp9` | `TMEZD01074cjb_ThermalTemp` | 本接口兼容名称，远端目录待核实 |
+| `power.StarTracker1_power_status` | `StarTracker1_power_status` | 旧名称 |
+| `gnc.StarTracker1_No_telemetry_count` | `StarTracker1_No_telemetry_count` | 旧名称 |
+| `power.StarTracker2_power_status` | `StarTracker2_power_status` | 旧名称 |
+| `gnc.StarTracker2_No_telemetry_count` | `StarTracker2_No_telemetry_count` | 旧名称 |
+| `thermal.TMEZD01066cjb_ThermalTemp` | `TMEZD01066cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01067cjb_ThermalTemp` | `TMEZD01067cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01068cjb_ThermalTemp` | `TMEZD01068cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01069cjb_ThermalTemp` | `TMEZD01069cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01070cjb_ThermalTemp` | `TMEZD01070cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01071cjb_ThermalTemp` | `TMEZD01071cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01072cjb_ThermalTemp` | `TMEZD01072cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01073cjb_ThermalTemp` | `TMEZD01073cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01074cjb_ThermalTemp` | `TMEZD01074cjb_ThermalTemp` | 旧名称 |
+| `thermal.TMEZD01075cjb_ThermalTemp` | `TMEZD01075cjb_ThermalTemp` | 旧名称 |
 
-`StarTrackerl` 的末尾是小写字母 l。旧 `StarTrackerl_*` 只保持旧设备语义，不会自动对应星敏 1 或星敏 2；新设备使用 `StarTracker1_*` 和 `StarTracker2_*`。热控逐点温度以独立键传入，不接收将十个测点合成单个数组的目录键。`CommandSeriaPortCount` 沿用仓库拼写。
-
-本表“状态接入/扩展”字段能够保存到模型，**不表示已有对应阈值或故障树**。原需求文档中的动量轮软件指令计数等预留项，如果未出现在本表，则当前桥接不支持，不能当成已完成监测。实际远端目录和本表不一致时，应更新 `health-monitor/pkg/datacenter/fields.go` 的明确映射并补充回归用例，不直接去掉前缀猜测字段。
+对应表中的 `StarTrackerl1`、`StarTrackerl2` 在数字前有小写字母 l，分别映射到已有的 `StarTracker1`、`StarTracker2`。未编号的旧星敏字段单独保留。十路温度按编号独立传入，内部沿用原告警编号。拼写 `CommandSeriaPortCount` 与表格一致。
 
 ## 联调步骤与验收
 
@@ -349,18 +392,7 @@ go run ./cmd/integration_health_diagnosis_pubsub \
 
 验证范围：本机回归及模拟数据中心 TCP/VSOA 交互；未与真实数据中心或 SylixOS 板卡联调。指南中 108 项目录的实际存在性、类型和采样周期仍需按上述步骤确认。
 
-验证结果（2026-11-24）：
-
-| 命令/检查 | 结果 |
-| --- | --- |
-| `go test ./cmd/... ./pkg/... ./fault-recovery/... ./fault-diagnosis/... ./health-monitor/...` | 三个模块完整回归通过 |
-| `go test -race ./health-monitor/pkg/datacenter ./health-monitor/pkg/pubsub ./health-monitor/pkg/alert` | 通过，包含本地 VSOA TCP 模拟测试 |
-| `go build ./cmd/... ./health-monitor/cmd/monitor` | 通过 |
-| `go vet ./health-monitor/pkg/datacenter/...` | 通过 |
-| `git diff --check` | 通过 |
-| 映射代码与文档逐键核对 | 170 个支持键名及别名均已列入表中 |
-
-网络用例包含 VSOA 握手、GET 路径/方法/Param、业务失败、握手超时、握手及 RPC 期间取消、失败后的下轮重连与停止等待。业务用例覆盖五类组件、毫秒级去重、倒序样本、质量/实例/时效过滤、类型范围、缺失字段不误报、计数基线及动量轮指令消费。初次沙箱内运行网络测试因禁止本地 socket 失败；获准在沙箱外重跑后，上述检查全部通过。
+本机执行 `go test ./cmd/... ./pkg/... ./fault-recovery/... ./fault-diagnosis/... ./health-monitor/...`。其中 `TestAdapter_WorkbookFieldsOverVSOA` 通过模拟 VSOA 服务验证八类数据进入状态缓存，`TestAdapter_WorkbookUnavailableValues` 验证缺测值和有效负数的区别。
 
 ## 加电指令后的负载电流增量
 

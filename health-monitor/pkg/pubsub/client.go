@@ -273,7 +273,7 @@ func DecodeMessage(m *protocol.Message) (*model.BusinessMetrics, error) {
 		return nil, fmt.Errorf("publish payload maps to %d components; use Client.DecodeMessages", len(payloads))
 	}
 
-	data, err := toBusinessData(payloads[0])
+	data, err := payloads[0].BusinessData()
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,8 @@ func (c *Client) mergePayload(payload Payload) Payload {
 	return payload
 }
 
-func toBusinessData(payload Payload) (interface{}, error) {
+// BusinessData converts a single decoded component snapshot to its monitoring model.
+func (payload Payload) BusinessData() (interface{}, error) {
 	return toBusinessDataWithSampled(payload, nil)
 }
 
@@ -532,6 +533,11 @@ func toBusinessDataWithSampled(payload Payload, sampledValues map[string]bool) (
 		}, nil
 	case "momentum_wheel", "actuator":
 		return &model.ActuatorMetrics{
+			ExpectedState:               optionalIntValue(payload.Values, "MomentumWheel_ExpectedState"),
+			SoftwareRecInstructionCount: uint32Value(payload.Values, "MomentumWheel_SoftwareRecInstructionCount"),
+			CorrectRecInstructionCount:  uint32Value(payload.Values, "MomentumWheel_CorrectRecInstructionCount"),
+			CommandSerialPortCount:      uint32Value(payload.Values, "MomentumWheel_CommandSeriaPortCount"),
+
 			Timestamp:             payload.Timestamp,
 			SendCmdK53029:         uint8Value(payload.Values, "SendCmd_K53029"),
 			WheelSpeedX:           int16Value(payload.Values, "TMEGNC2029_WheelSpeedX"),

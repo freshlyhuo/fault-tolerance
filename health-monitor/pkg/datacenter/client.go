@@ -1,4 +1,4 @@
-// Package datacenter consumes the data center v1.4 latest-value RPC contract.
+// Package datacenter consumes the data center v1.10 latest-value RPC contract.
 package datacenter
 
 import (
@@ -39,6 +39,18 @@ type Client struct {
 }
 
 func (c *Client) Latest(ctx context.Context) ([]Sample, error) {
+	return c.LatestFor(ctx, "", "")
+}
+
+// LatestFor queries an exact metric_key and optionally a single instance.
+// The server only applies instance when metric_key is present.
+func (c *Client) LatestFor(ctx context.Context, metricKey, instance string) ([]Sample, error) {
+	if instance != "" && metricKey == "" {
+		return nil, fmt.Errorf("instance requires metric_key")
+	}
+	if len(metricKey) >= 128 {
+		return nil, fmt.Errorf("metric_key must be shorter than 128 bytes")
+	}
 	if ctx == nil {
 		return nil, fmt.Errorf("data center context is nil")
 	}
@@ -77,7 +89,14 @@ func (c *Client) Latest(ctx context.Context) ([]Sample, error) {
 	req.SetMessageRpcMethod(protocol.RpcMethodGet)
 	req.SetSeqNo(1)
 	req.URL = []byte(LatestPath)
-	req.Param = []byte(`{"limit":1000}`)
+	req.Param, err = json.Marshal(struct {
+		Limit     int    `json:"limit"`
+		MetricKey string `json:"metric_key,omitempty"`
+		Instance  string `json:"instance,omitempty"`
+	}{LatestLimit, metricKey, instance})
+	if err != nil {
+		return nil, err
+	}
 	reply, err := exchange(conn, reader, req)
 	if err != nil {
 		return nil, fmt.Errorf("data center latest: %w", err)

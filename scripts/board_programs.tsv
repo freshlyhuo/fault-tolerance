@@ -12,3 +12,4 @@ configcenter-request-sylixos	./cmd/configcenter_request	configcenter-request
 repair-microservice-sylixos	./cmd/repair_microservice	repair-microservice
 repair-target-mock-sylixos	./cmd/repair_target_mock	repair-target-mock
 repair-microservice-test-sylixos	./cmd/repair_microservice_test	repair-microservice-test
+data-center-query-sylixos	./cmd/data_center_query	data-center-query

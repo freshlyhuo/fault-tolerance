@@ -87,6 +87,14 @@ type ServiceMetrics struct {
 	BusinessCheckFail    int // 业务校验失败次数
 }
 
+// ResourceMetrics 保存对应表 Sheet2 的有效字段，缺测字段不填零。
+type ResourceMetrics struct {
+	Component     string
+	Instance      string
+	Values        map[string]interface{}
+	SampledValues map[string]bool
+}
+
 // ---------------- Business ----------------
 // BusinessMetrics 业务层健康监测指标基础结构
 type BusinessMetrics struct {
@@ -232,6 +240,11 @@ type TransceiverMetrics struct {
 type ActuatorMetrics struct {
 	AvailableValues map[string]bool // 当前快照中有效的字段；nil表示完整数据。
 	Timestamp       int64           // 时间戳
+
+	ExpectedState               *int   `json:"MomentumWheel_ExpectedState"`
+	SoftwareRecInstructionCount uint32 `json:"MomentumWheel_SoftwareRecInstructionCount"`
+	CorrectRecInstructionCount  uint32 `json:"MomentumWheel_CorrectRecInstructionCount"`
+	CommandSerialPortCount      uint32 `json:"MomentumWheel_CommandSeriaPortCount"`
 
 	// 指令状态
 	SendCmdK53029 uint8 // SendCmd_K53029: 动量轮转速设置指令

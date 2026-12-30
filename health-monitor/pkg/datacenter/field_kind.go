@@ -13,6 +13,7 @@ type fieldKind int
 const (
 	realField fieldKind = iota
 	boolField
+	statusField // 开关或期望状态，内部模型使用整数 0/1
 	uint8Field
 	uint16Field
 	uint32Field
@@ -21,6 +22,12 @@ const (
 
 func (kind fieldKind) validate(value interface{}) (interface{}, bool) {
 	if b, ok := value.(bool); ok {
+		if kind == statusField {
+			if b {
+				return float64(1), true
+			}
+			return float64(0), true
+		}
 		return b, kind == boolField
 	}
 	n, ok := value.(float64)
@@ -35,7 +42,7 @@ func (kind fieldKind) validate(value interface{}) (interface{}, bool) {
 	}
 	var min, max float64
 	switch kind {
-	case boolField:
+	case boolField, statusField:
 		max = 1
 	case uint8Field:
 		max = math.MaxUint8

@@ -1,6 +1,6 @@
 # 可执行文件清单与上板运行指南
 
-当前发布清单为 `scripts/board_programs.tsv` 中的 13 个 Go 程序。统一运行目录为板卡 `/apps/fault_tolerance`，统一构建产物为 `build/board_fault_tolerance/`。本文同时复制到部署包根目录，离线可查。
+当前发布清单为 `scripts/board_programs.tsv` 中的 14 个 Go 程序。统一运行目录为板卡 `/apps/fault_tolerance`，统一构建产物为 `build/board_fault_tolerance/`。本文同时复制到部署包根目录，离线可查。
 
 修复容器及配置与各模块的接口状态见 [接口梳理](REPAIR_CONFIG_INTERFACE_STATUS.md)；配置上板验收仅包含 [配置更新与上电检查](CONFIG_BOARD_TEST.md)。
 
@@ -38,6 +38,7 @@ export HM_THRESHOLD_CONFIG=/apps/fault_tolerance/thresholds.json
 | `integration-health-diagnosis-pubsub-sylixos` | 同进程运行健康监测、诊断和修复 | [闭环程序](#integration) |
 | `repair-container-probe-sylixos` | 修复容器接口探测和指令预览 | [接口探测](#repair-container-probe) |
 | `health-monitor-sylixos` | 独立遥测监测及配置 RPC 调试 | [健康监测](#health-monitor) |
+| `data-center-query-sylixos` | 只读查询数据中心最新值 | [数据中心查询](#data-center-query) |
 | `fault-diagnosis-sylixos` | 独立故障树加载及配置重载调试 | [故障诊断](#fault-diagnosis) |
 | `diagnosis-alert-test-sylixos` | 注入告警并验证诊断触发、恢复和未知告警 | [诊断自检](#diagnosis-alert-test) |
 | `configrpc-hub-sylixos` | 独立配置更新服务 | [配置 Hub](#configrpc-hub) |
@@ -134,6 +135,18 @@ export FR_REPAIR_CONTAINER_ADDR=127.0.0.1:4552
 健康监测默认订阅地址为 `3002`，此处显式改成板上仿真发布器的 `6551`。启动后输出指标及告警；配置 RPC 默认开启，包含三个模块更新路径和健康监测状态查询路径。本入口没有连接诊断接收器，所以不会独立完成诊断与修复。需要闭环时使用第 5 节。
 
 与独立配置 Hub 同机运行时，关闭此处配置服务（`-enable-config-rpc=false`）或给两者不同端口。阈值 RPC 必须发给本进程才能刷新它的阈值缓存。停止方式见第 1 节。
+
+<a id="data-center-query"></a>
+### 7.1 data-center-query-sylixos 独立查询数据中心
+
+只需启动数据中心。地址改为板端可达的服务地址，每次执行查询一次。
+
+```sh
+./data-center-query-sylixos -addr 127.0.0.1:33001
+./data-center-query-sylixos -addr 127.0.0.1:33001 -metric-key power.TMEZD01095cjb_BatteryVoltage -instance default
+```
+
+成功时输出 JSON，`count` 为返回条数，`items` 包含各样本。无匹配时返回 0 条。失败时输出错误并以非零状态退出。详见 [数据中心接口说明](HEALTH_DATA_CENTER_INTERFACE.md)。
 
 <a id="fault-diagnosis"></a>
 ## 8. fault-diagnosis-sylixos：独立诊断与配置重载调试

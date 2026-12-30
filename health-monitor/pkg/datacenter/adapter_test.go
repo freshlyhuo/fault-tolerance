@@ -3,6 +3,7 @@ package datacenter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func TestAdapter_FiltersInvalidSamplesWithoutResolvingAlerts(t *testing.T) {
 		"null with whitespace":  func(s *Sample) { s.Value = json.RawMessage(` null `) },
 		"wrong type":            func(s *Sample) { s.Value = json.RawMessage(`"24"`) },
 		"unknown":               func(s *Sample) { s.MetricKey = "power.unknown" },
-		"unsupported component": func(s *Sample) { s.MetricKey = "node.cpu_usage" },
+		"unsupported component": func(s *Sample) { s.MetricKey = "unknown.cpu_usage" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -264,5 +265,94 @@ func TestAdapter_StartupUsesSourceTimes(t *testing.T) {
 	process(t, a, now, current(2200, "1.2"))
 	if sm.GetAlertState(id) {
 		t.Fatal("missed recovery")
+	}
+}
+
+func TestAdapter_WorkbookFieldsOverVSOA(t *testing.T) {
+	a, sm := testAdapter(t)
+	now := time.Now()
+	stamp := now.UnixMilli()
+	items := []Sample{
+		sample("power.StarTrackerl1_power_status", 4, "true", stamp),
+		sample("power.StarTrackerl2_power_status", 1, "0", stamp),
+		sample("gnc.StarTrackerl1_ExpectedState", 4, "false", stamp),
+		sample("gnc.StarTrackerl2_ExpectedState", 4, "true", stamp),
+		sample("gnc.StarTrackerl1_No_telemetry_count", 1, "3", stamp),
+		sample("gnc.StarTrackerl2_No_telemetry_count", 1, "7", stamp),
+		sample("communication.TMEZD01155_SwitchState", 4, "true", stamp),
+		sample("momentum_wheel.MomentumWheel_ExpectedState", 4, "true", stamp),
+		sample("momentum_wheel.MomentumWheel_SoftwareRecInstructionCount", 1, "11", stamp),
+		sample("momentum_wheel.MomentumWheel_CorrectRecInstructionCount", 1, "9", stamp),
+		sample("momentum_wheel.MomentumWheel_CommandSeriaPortCount", 1, "8", stamp),
+		sample("node.cpu_usage", 2, "0.25", stamp),
+		sample("container.cpu_usage", 2, "0.75", stamp),
+		sample("service.require_healthy", 4, "false", stamp),
+		sample("service.instance_online_min", 1, "2", stamp),
+	}
+	for i := 0; i < 10; i++ {
+		items = append(items, sample(fmt.Sprintf("thermal.TMEZD%05d_ThermalTemps", 1066+i), 2, fmt.Sprint(20+i), stamp))
+	}
+	raw, err := json.Marshal(map[string]any{"result": 0, "count": len(items), "items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := Client{Address: wireServer(t, func() []byte { return raw })}
+	samples, err := client.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := process(t, a, now, samples...); n != 8 {
+		t.Fatalf("components=%d", n)
+	}
+	get := func(id string) any {
+		t.Helper()
+		h := sm.QueryHistory(id, time.Minute)
+		if len(h) != 1 {
+			t.Fatalf("%s history=%d", id, len(h))
+		}
+		return h[0].Data.(*model.BusinessMetrics).Data
+	}
+	p := get("power").(*model.PowerMetrics)
+	if p.StarTracker1PowerStatus == nil || !*p.StarTracker1PowerStatus || p.StarTracker2PowerStatus == nil || *p.StarTracker2PowerStatus {
+		t.Fatal("star tracker power states lost")
+	}
+	g := get("attitude_orbit_control").(*model.AttitudeOrbitControlMetrics).Values
+	if g["StarTracker1_ExpectedState"] != float64(0) || g["StarTracker2_ExpectedState"] != float64(1) || g["StarTracker1_No_telemetry_count"] != float64(3) || g["StarTracker2_No_telemetry_count"] != float64(7) {
+		t.Fatal(g)
+	}
+	if get("comm").(*model.CommMetrics).TransmitSwitch != 1 {
+		t.Fatal("boolean switch lost")
+	}
+	w := get("momentum_wheel").(*model.ActuatorMetrics)
+	if w.ExpectedState == nil || *w.ExpectedState != 1 || w.SoftwareRecInstructionCount != 11 || w.CorrectRecInstructionCount != 9 || w.CommandSerialPortCount != 8 {
+		t.Fatal(w)
+	}
+	for i, v := range get("thermal").(*model.ThermalMetrics).ThermalTemps {
+		if v != float64(20+i) {
+			t.Fatalf("temperature %d=%v", i, v)
+		}
+	}
+	if get("node").(*model.ResourceMetrics).Values["cpu_usage"] != 0.25 || get("container").(*model.ResourceMetrics).Values["cpu_usage"] != 0.75 {
+		t.Fatal("usage mixed across components")
+	}
+	service := get("service").(*model.ResourceMetrics)
+	if service.Values["require_healthy"] != false || service.Values["instance_online_min"] != float64(2) {
+		t.Fatal(service)
+	}
+	if process(t, a, now, sample("thermal.ThermalTemp1", 2, "20", stamp)) != 0 {
+		t.Fatal("repeated alias dispatched")
+	}
+}
+
+func TestAdapter_WorkbookUnavailableValues(t *testing.T) {
+	a, _ := testAdapter(t)
+	now := time.Now()
+	for _, k := range []string{"thermal.TMEZD01066_ThermalTemps", "thermal.TMEZD01084_BatteryTemp1", "thermal.TMEZD01085_BatteryTemp2", "communication.TMEZD01147_ReceiveRSSI", "power.GNSSB_power_status", "communication.TMEZD01155_SwitchState"} {
+		if process(t, a, now, sample(k, 1, "-1", now.UnixMilli())) != 0 {
+			t.Errorf("accepted unavailable %s", k)
+		}
+	}
+	if process(t, a, now, sample("thermal.PlatformThermalTemp", 2, "-1.0", now.UnixMilli()), sample("momentum_wheel.TMEGNC2029_WheelSpeedX", 1, "-1", now.UnixMilli())) != 2 {
+		t.Fatal("valid negative measurement lost")
 	}
 }

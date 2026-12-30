@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acoinfo/vsoa/protocol"
-
 	"health-monitor/pkg/business"
 	model "health-monitor/pkg/models"
 	"health-monitor/pkg/pubsub"
@@ -62,6 +60,12 @@ func (a *Adapter) Process(ctx context.Context, samples []Sample, now time.Time) 
 		if !ok {
 			continue
 		}
+		// 表中无采集通道的温度和有线通信 RSSI 用 -1 占位。
+		// 其余标记为 -1 的开关和计数由取值范围检查排除。
+		if value == float64(-1) && (strings.HasSuffix(field, "cjb_ThermalTemp") ||
+			field == "TMEZD01084_BatteryTemp1" || field == "TMEZD01085_BatteryTemp2" || field == "TMEZD01147_ReceiveRSSI") {
+			continue
+		}
 		value, ok = mapping.kind.validate(value)
 		if !ok {
 			continue
@@ -99,14 +103,7 @@ func (a *Adapter) Process(ctx context.Context, samples []Sample, now time.Time) 
 		if g.latest == 0 {
 			continue
 		}
-		payload := pubsub.Payload{Component: component, Timestamp: g.latest / 1000, Values: g.values}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return processed, err
-		}
-		message := protocol.NewMessage()
-		message.Param = raw
-		bm, err := pubsub.DecodeMessage(message)
+		bm, err := decodeMetrics(component, a.instance, g.latest/1000, g.values, g.sampled)
 		if err != nil {
 			return processed, err
 		}
@@ -177,4 +174,19 @@ func sampleValue(sample Sample) (interface{}, bool) {
 	}
 	// Text (type 3) has no numeric threshold meaning; never coerce it to zero.
 	return nil, false
+}
+
+func decodeMetrics(component, instance string, timestamp int64, values map[string]interface{}, sampled map[string]bool) (*model.BusinessMetrics, error) {
+	switch component {
+	case "container", "node", "service":
+		return &model.BusinessMetrics{Timestamp: timestamp, Data: &model.ResourceMetrics{
+			Component: component, Instance: instance, Values: values, SampledValues: sampled,
+		}}, nil
+	}
+	payload := pubsub.Payload{Component: component, Timestamp: timestamp, Values: values}
+	data, err := payload.BusinessData()
+	if err != nil {
+		return nil, err
+	}
+	return &model.BusinessMetrics{Timestamp: timestamp, Data: data}, nil
 }
