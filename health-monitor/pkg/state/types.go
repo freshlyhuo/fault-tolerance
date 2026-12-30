@@ -18,7 +18,9 @@ type BusinessMetric struct {
 }
 
 func (m *BusinessMetric) GetID() string {
-	switch m.Data.Data.(type) {
+	switch data := m.Data.Data.(type) {
+	case *model.ResourceMetrics:
+		return data.Component
 	case *model.PowerMetrics:
 		return "power"
 	case *model.ThermalMetrics:

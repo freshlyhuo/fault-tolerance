@@ -60,6 +60,100 @@ func (c *HealthMonitorStateChecker) CheckBoolean(ctx context.Context, metricName
 	return false, false, nil
 }
 
+func (c *HealthMonitorStateChecker) CurrentVersion(ctx context.Context) (uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	default:
+	}
+
+	if c == nil || c.sm == nil {
+		return 0, fmt.Errorf("health-monitor state manager is nil")
+	}
+	return c.sm.CurrentVersion(), nil
+}
+
+func (c *HealthMonitorStateChecker) CheckBooleanSince(ctx context.Context, metricName string, minVersion uint64) (bool, bool, uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return false, false, 0, ctx.Err()
+	default:
+	}
+
+	if c == nil || c.sm == nil {
+		return false, false, 0, fmt.Errorf("health-monitor state manager is nil")
+	}
+
+	metricName = strings.TrimSpace(metricName)
+	if metricName == "" {
+		return false, false, 0, fmt.Errorf("metric name is empty")
+	}
+
+	for _, snapshot := range c.candidateMetricSnapshots(metricName) {
+		if snapshot.Metric == nil || snapshot.Version <= minVersion {
+			continue
+		}
+		if metricName == "StarTracker1_power_status" || metricName == "StarTracker2_power_status" {
+			if bm, ok := snapshot.Metric.GetData().(*healthmodel.BusinessMetrics); ok {
+				if power, ok := bm.Data.(*healthmodel.PowerMetrics); ok && power.SampledValues != nil && !power.SampledValues[metricName] {
+					continue
+				}
+			}
+		}
+		actual, exists, err := boolFromHealthMetric(snapshot.Metric.GetData(), metricName)
+		if err != nil {
+			return false, true, snapshot.Version, err
+		}
+		if exists {
+			return actual, true, snapshot.Version, nil
+		}
+	}
+
+	return false, false, 0, nil
+}
+
+func (c *HealthMonitorStateChecker) CheckFaultActive(ctx context.Context, ev NormalizedEvent) (bool, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return false, false, ctx.Err()
+	default:
+	}
+
+	if c == nil || c.sm == nil {
+		return false, false, fmt.Errorf("health-monitor state manager is nil")
+	}
+
+	alertIDs := alertIDsFromMetadata(ev.Metadata)
+	if len(alertIDs) == 0 {
+		return false, false, nil
+	}
+
+	checked := false
+	for _, alertID := range alertIDs {
+		active, exists := c.sm.GetAlertStateWithExists(alertID)
+		if !exists {
+			continue
+		}
+		checked = true
+		if active {
+			return true, true, nil
+		}
+	}
+	if checked {
+		return false, true, nil
+	}
+	return false, false, nil
+}
+
 func (c *HealthMonitorStateChecker) candidateMetrics(metricName string) []healthstate.Metric {
 	seen := make(map[string]bool)
 	var metrics []healthstate.Metric
@@ -93,6 +187,79 @@ func (c *HealthMonitorStateChecker) candidateMetrics(metricName string) []health
 	return metrics
 }
 
+func (c *HealthMonitorStateChecker) candidateMetricSnapshots(metricName string) []healthstate.StateSnapshot {
+	seen := make(map[string]bool)
+	var snapshots []healthstate.StateSnapshot
+
+	addByID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		if snapshot, ok := c.sm.GetLatestStateSnapshot(id); ok {
+			snapshots = append(snapshots, snapshot)
+			seen[id] = true
+		}
+	}
+
+	for _, id := range metricStateHints(metricName) {
+		addByID(id)
+	}
+	for _, snapshot := range c.sm.GetAllLatestStateSnapshots() {
+		if snapshot.Metric == nil {
+			continue
+		}
+		id := snapshot.Metric.GetID()
+		if seen[id] {
+			continue
+		}
+		snapshots = append(snapshots, snapshot)
+		seen[id] = true
+	}
+
+	return snapshots
+}
+
+func alertIDsFromMetadata(metadata map[string]interface{}) []string {
+	if metadata == nil {
+		return nil
+	}
+
+	seen := make(map[string]bool)
+	var out []string
+	add := func(v string) {
+		for _, item := range strings.Split(v, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" || seen[item] {
+				continue
+			}
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	addValue := func(value interface{}) {
+		switch v := value.(type) {
+		case string:
+			add(v)
+		case []string:
+			for _, item := range v {
+				add(item)
+			}
+		case []interface{}:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+
+	for _, key := range []string{"alert_ids", "alert_id", "trigger_alert_ids", "trigger_alert_id"} {
+		addValue(metadata[key])
+	}
+	return out
+}
+
 func metricStateHints(metricName string) []string {
 	switch metricName {
 	case "Communication_power_status",
@@ -101,6 +268,8 @@ func metricStateHints(metricName string) []string {
 		"Gyroscope_power_status",
 		"MEMS_power_status",
 		"StarTrackerl_power_status",
+		"StarTracker1_power_status",
+		"StarTracker2_power_status",
 		"MomentumWheel_power_status":
 		return []string{"power"}
 	default:
@@ -118,6 +287,12 @@ func boolFromHealthMetric(data interface{}, metricName string) (bool, bool, erro
 	value, exists := lookupHealthMetricValue(data, metricName)
 	if !exists {
 		return false, false, nil
+	}
+	if pointer, ok := value.(*bool); ok {
+		if pointer == nil {
+			return false, false, nil
+		}
+		value = *pointer
 	}
 	actual, ok := boolValueFromInterface(value)
 	if !ok {

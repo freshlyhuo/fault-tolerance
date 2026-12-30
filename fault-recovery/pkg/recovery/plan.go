@@ -28,6 +28,15 @@ type PlanRegistry struct {
 	plans map[string]RecoveryPlan
 }
 
+func (p RecoveryPlan) HasFinalVerification() bool {
+	for _, instruction := range p.InstructionIDs {
+		if strings.HasPrefix(strings.TrimSpace(instruction), "CTRL_VERIFY_") {
+			return true
+		}
+	}
+	return false
+}
+
 type planConfigFile struct {
 	Version string                  `json:"version"`
 	Meta    map[string]interface{}  `json:"_meta"`
@@ -41,7 +50,11 @@ func LoadPlanRegistry(path string) (*PlanRegistry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read recovery plan config failed: %w", err)
 	}
+	return ParsePlanRegistry(b)
+}
 
+// ParsePlanRegistry builds a complete registry before a runtime replacement.
+func ParsePlanRegistry(b []byte) (*PlanRegistry, error) {
 	var cfg planConfigFile
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return nil, fmt.Errorf("parse recovery plan config failed: %w", err)

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -99,8 +101,7 @@ func initializeFaultTreeConfigStatus() {
 			continue
 		}
 
-		status.CurrentVersion = "BOOTSTRAP"
-		status.CurrentChecksum = formatCRC16Hex(crc16CCITTFalse(b))
+		status = faultTreeFileStatus(b)
 		activePath = p
 		break
 	}
@@ -109,6 +110,28 @@ func initializeFaultTreeConfigStatus() {
 	faultTreeStatus = status
 	faultTreeConfigPath = activePath
 	faultTreeStatusMu.Unlock()
+}
+
+func faultTreeFileStatus(raw []byte) FaultTreeConfigStatus {
+	var metadata struct {
+		Version string `json:"version"`
+		Meta    struct {
+			ActiveVersion string `json:"active_version"`
+		} `json:"_meta"`
+	}
+	_ = json.Unmarshal(raw, &metadata)
+	version := strings.TrimSpace(metadata.Version)
+	if version == "" {
+		version = strings.TrimSpace(metadata.Meta.ActiveVersion)
+	}
+	if version == "" {
+		version = "BOOTSTRAP"
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) == nil {
+		raw = compact.Bytes()
+	}
+	return FaultTreeConfigStatus{CurrentVersion: version, CurrentChecksum: formatCRC16Hex(crc16CCITTFalse(raw))}
 }
 
 func ensureFaultTreeStatusInitialized() {
@@ -122,8 +145,18 @@ func SetFaultTreeConfigPath(path string) {
 	if path == "" {
 		return
 	}
+	var status *FaultTreeConfigStatus
+	if raw, err := os.ReadFile(path); err == nil {
+		if _, err := ParseFaultTreeConfig(raw); err == nil {
+			s := faultTreeFileStatus(raw)
+			status = &s
+		}
+	}
 
 	faultTreeStatusMu.Lock()
+	if path != faultTreeConfigPath && status != nil {
+		faultTreeStatus = *status
+	}
 	faultTreeConfigPath = path
 	faultTreeStatusMu.Unlock()
 }
@@ -201,7 +234,12 @@ func UpdateFaultTreeConfig(version, checksum, configData string) error {
 		return fmt.Errorf("invalid update request")
 	}
 
-	raw := []byte(configData)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(configData)); err != nil {
+		return ErrConfigParse
+	}
+	raw := compact.Bytes()
+	configData = compact.String()
 	actualChecksum := formatCRC16Hex(crc16CCITTFalse(raw))
 	if !checksumMatched(raw, checksum) {
 		return ErrChecksumMismatch
@@ -209,6 +247,9 @@ func UpdateFaultTreeConfig(version, checksum, configData string) error {
 
 	if err := validateFaultTreeConfigData(configData); err != nil {
 		return err
+	}
+	if GetFaultTreeConfigStatus().CurrentChecksum == actualChecksum {
+		return nil
 	}
 
 	writePath := resolveFaultTreeWritePath()

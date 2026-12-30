@@ -1,0 +1,24 @@
+{
+  "listen": "0.0.0.0:4552",
+  "password_env": "VSOA_PASSWORD",
+  "journal_path": "/var/lib/repair/dispatch.jsonl",
+  "max_requests": 10000,
+  "services": {
+    "POWER": {
+      "enabled": false,
+      "address": "",
+      "method": "",
+      "password_env": "POWER_VSOA_PASSWORD",
+      "connect_timeout_ms": 1500,
+      "request_timeout_ms": 3000
+    },
+    "THERMAL": {
+      "enabled": false,
+      "address": "",
+      "method": "",
+      "password_env": "THERMAL_VSOA_PASSWORD",
+      "connect_timeout_ms": 1500,
+      "request_timeout_ms": 3000
+    }
+  }
+}

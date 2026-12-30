@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"fault-diagnosis/pkg/models"
@@ -62,6 +63,25 @@ func NewDiagnosisEngine(faultTree *models.FaultTree, logger *zap.Logger) (*Diagn
 	return engine, nil
 }
 
+// 旧配置的四个开机故障共用一个电流告警。按指令隔离运行时节点，
+// 让诊断路由和修复复检表达式引用同一台设备，保持配置中心原文及校验和不变。
+func startupCurrentAlertID(treeID, id string) string {
+	if id != "YW-power-TMEZD01247_LoadCurrent" {
+		return id
+	}
+	switch treeID {
+	case "TREE-011":
+		return id + "_K50003"
+	case "TREE-017":
+		return id + "_K50001"
+	case "TREE-019":
+		return id + "_K51001"
+	case "TREE-025":
+		return id + "_K51007"
+	}
+	return id
+}
+
 // buildTree 构建故障树运行时结构
 func (e *DiagnosisEngine) buildTree() error {
 	// 1. 创建所有基本事件节点
@@ -71,12 +91,12 @@ func (e *DiagnosisEngine) buildTree() error {
 			Name:        basicEvent.Name,
 			Description: basicEvent.Description,
 			IsBasic:     true,
-			AlertID:     basicEvent.AlertID,
+			AlertID:     startupCurrentAlertID(e.faultTree.FaultTreeID, basicEvent.AlertID),
 			State:       models.StateFalse,
 			Children:    make([]*models.EventNode, 0),
 		}
 		e.eventNodes[basicEvent.EventID] = node
-		e.alertToEvent[basicEvent.AlertID] = basicEvent.EventID
+		e.alertToEvent[node.AlertID] = basicEvent.EventID
 
 		// 初始化状态为假
 		e.stateManager.SetState(basicEvent.EventID, models.StateFalse)
@@ -235,6 +255,13 @@ func (e *DiagnosisEngine) diagnose(source, serviceID, serviceName string) {
 
 	for _, topEvent := range e.topEvents {
 		prevState := e.stateManager.GetState(topEvent.EventID)
+		// 热控开关按CAN、AD、OC顺序处置。刷新全部分支，避免OR短路留下旧路径。
+		sequential := e.faultTree.FaultTreeID == "TREE-005" || e.faultTree.FaultTreeID == "TREE-006" || e.faultTree.FaultTreeID == "TREE-009"
+		if sequential {
+			for _, child := range topEvent.Children {
+				e.evaluator.EvaluateNode(child)
+			}
+		}
 		state := e.evaluator.EvaluateNode(topEvent)
 
 		if state != prevState {
@@ -243,13 +270,21 @@ func (e *DiagnosisEngine) diagnose(source, serviceID, serviceName string) {
 
 		if state == models.StateTrue {
 			triggered++
-			if prevState != models.StateTrue {
+			var path []string
+			e.evaluator.CollectTriggerPath(topEvent, &path)
+			currentPlans := e.recoveryPlanIDsForPath(path)
+			previousPlans := e.getTopEventPlanIDs(topEvent.EventID)
+			planChanged := sequential && prevState == models.StateTrue && !slices.Equal(currentPlans, previousPlans)
+			if prevState != models.StateTrue || planChanged {
 				e.setTopEventContext(topEvent.EventID, source, serviceID, serviceName)
 				ctxSource, ctxServiceID, ctxServiceName := e.getTopEventContext(topEvent.EventID, source, serviceID, serviceName)
 				diagnosis := e.generateDiagnosisResult(topEvent, ctxSource)
 				planIDs := e.recoveryPlanIDsForPath(diagnosis.TriggerPath)
 				e.setTopEventPlanIDs(topEvent.EventID, planIDs)
 				e.applyRecoveryPlanMetadata(diagnosis, planIDs)
+				if planChanged {
+					diagnosis.Metadata["superseded_recovery_plan_ids"] = previousPlans
+				}
 				if ctxServiceID != "" {
 					diagnosis.Metadata["serviceId"] = ctxServiceID
 				}
@@ -388,8 +423,24 @@ func (e *DiagnosisEngine) generateDiagnosisResult(topEvent *models.EventNode, so
 	basicEvents := make([]string, 0)
 	e.evaluator.CollectTriggeredBasicEvents(topEvent, &basicEvents)
 	diagnosis.BasicEvents = basicEvents
+	if diagnosis.Metadata == nil {
+		diagnosis.Metadata = make(map[string]interface{})
+	}
+	diagnosis.Metadata["recheck_expression"] = recheckExpression(topEvent)
 
 	return diagnosis
+}
+
+// 携带完整条件（包括当前未命中的OR分支），供修复后使用新判定复检。
+func recheckExpression(node *models.EventNode) map[string]interface{} {
+	if node.IsBasic {
+		return map[string]interface{}{"alert_id": node.AlertID}
+	}
+	children := make([]map[string]interface{}, 0, len(node.Children))
+	for _, child := range node.Children {
+		children = append(children, recheckExpression(child))
+	}
+	return map[string]interface{}{"gate": node.GateType, "children": children}
 }
 
 // ResetAll 重置所有事件状态

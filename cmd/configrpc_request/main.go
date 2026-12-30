@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -144,6 +145,11 @@ func buildRequest(
 	if strings.TrimSpace(configData) == "" {
 		return "", 0, nil, fmt.Errorf("config-data is empty; set -config-data or -config-file, or use -raw")
 	}
+	compact, err := compactConfigData(configData)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	configData = compact
 
 	finalChecksum, err := computeChecksum(checksumMode, checksum, configData)
 	if err != nil {
@@ -166,7 +172,11 @@ func buildRequest(
 func computeChecksum(mode, customChecksum, configData string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "auto":
-		return checksumHex(configData), nil
+		compact, err := compactConfigData(configData)
+		if err != nil {
+			return "", err
+		}
+		return checksumHex(compact), nil
 	case "bad":
 		return "BAD-CHECKSUM", nil
 	case "custom":
@@ -177,6 +187,14 @@ func computeChecksum(mode, customChecksum, configData string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown checksum-mode %q, use auto|bad|custom", mode)
 	}
+}
+
+func compactConfigData(data string) (string, error) {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(data)); err != nil {
+		return "", fmt.Errorf("invalid configuration JSON: %w", err)
+	}
+	return compact.String(), nil
 }
 
 func checksumHex(v string) string {

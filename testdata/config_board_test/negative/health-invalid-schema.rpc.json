@@ -1,0 +1,1 @@
+{"module_name":"fault_tolerance/health_monitor","version":"BOARD-CONFIG-INVALID-SCHEMA","checksum":"a975","config_data":"{\"power\":{\"TMEZD01095cjb_BatteryVoltage\":{\"min\":\"not-a-number\"}}}"}

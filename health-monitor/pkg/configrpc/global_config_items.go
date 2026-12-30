@@ -1,0 +1,44 @@
+package configrpc
+
+// Item identifiers follow 配置文件接口说明/globalconfig.h, the disabled routing section does not consume IDs.
+const (
+	ConfigItemAll = iota
+	ConfigItemIdentity
+	ConfigItemIdentityCompute
+	ConfigItemIdentityMobility
+	ConfigItemIdentityPayload
+	ConfigItemIdentityComms
+	ConfigItemIdentitySafety
+	ConfigItemHardware
+	ConfigItemHwSensorList
+	ConfigItemHwSensorCount
+	ConfigItemHwPower
+	ConfigItemHwImu
+	ConfigItemHwStarTracker
+	ConfigItemHwOpto
+	ConfigItemHwWheel
+	ConfigItemHwPropulsion
+	ConfigItemHwThermal
+	ConfigItemHwComm
+	ConfigItemHwOpticalPayload
+	ConfigItemHwRadarPayload
+	ConfigItemOrbitEnv
+	ConfigItemOrbitReference
+	ConfigItemEarth
+	ConfigItemTime
+	ConfigItemOperational
+	ConfigItemOperationalTelemetry
+	ConfigItemOperationalCommLink
+	ConfigItemOperationalPropulsion
+	ConfigItemOperationalPower
+	ConfigItemOperationalThermal
+	ConfigItemOperationalThermalTempLimits
+	ConfigItemOperationalThermalTempLimitCount
+	ConfigItemMission
+	ConfigItemMissionId
+	ConfigItemMissionCamera
+	ConfigItemMissionLidar
+	ConfigItemMissionRf
+	ConfigItemMissionProcessing
+	ConfigItemMax
+)

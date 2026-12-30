@@ -50,7 +50,7 @@ func DiagnosisTargetID(result DiagnosisResult) string {
 }
 
 // RecoveryResult 修复执行结果
-// status: SUCCESS | FAILED | TIMEOUT | REJECTED | NO_ACTION
+// status: SUCCESS | UNCONFIRMED | FAILED | TIMEOUT | REJECTED | NO_ACTION
 type RecoveryResult struct {
 	TargetID   string `json:"target_id"`
 	FaultCode  string `json:"fault_code"`
@@ -63,12 +63,13 @@ type RecoveryResult struct {
 }
 
 const (
-	ResultSuccess  = "SUCCESS"
-	ResultFailed   = "FAILED"
-	ResultTimeout  = "TIMEOUT"
-	ResultRejected = "REJECTED"
-	ResultNoAction = "NO_ACTION"
-	ResultCanceled = "CANCELED"
+	ResultSuccess     = "SUCCESS"
+	ResultUnconfirmed = "UNCONFIRMED"
+	ResultFailed      = "FAILED"
+	ResultTimeout     = "TIMEOUT"
+	ResultRejected    = "REJECTED"
+	ResultNoAction    = "NO_ACTION"
+	ResultCanceled    = "CANCELED"
 )
 
 func nowUnix() int64 {

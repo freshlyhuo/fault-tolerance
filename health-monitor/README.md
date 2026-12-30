@@ -1,5 +1,9 @@
 # Health Monitor - 健康监测模块
 
+当前可执行文件统一由 `sh scripts/build_board_test.sh` 生成；全部保留程序的启动、配置及验收方式见 [上板运行指南](../docs/BOARD_EXECUTABLES.md)。
+
+数据中心接入已支持 VSOA GET `/dc/query/latest`，通过 `-enable-data-center` 启用。启动示例、质量与时效检查、逐项指标名称对应表及兼容名称见 [健康检测与数据中心接口说明](../docs/HEALTH_DATA_CENTER_INTERFACE.md)。
+
 ## 模块概述
 
 完整的健康监测模块，支持业务层和微服务层的指标监控、状态管理、告警生成。
@@ -208,9 +212,9 @@ go run ./cmd/monitor -enable-config-rpc=false -hardware-pubsub-addr 127.0.0.1:30
   "timestamp": 1714032000,
   "values": {
     "SendCmd_K53029": 1,
-    "WheelSpeedX": 125,
-    "WheelSpeedY": 100,
-    "WheelSpeedZ": 100,
+    "TMEGNC2029_WheelSpeedX": 125,
+    "TMEGNC2030_WheelSpeedY": 100,
+    "TMEGNC2031_WheelSpeedZ": 100,
     "MomentumWheel_No_telemetry_count": 1,
     "MomentumWheel_CommandSeriaPortCount": 1
   }

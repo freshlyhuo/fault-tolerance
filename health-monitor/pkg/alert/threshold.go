@@ -137,7 +137,13 @@ func faultCodeForAlertID(alertID string) string {
 		return "YW-RG-ZD-3"
 	case "YW-power-TMEZD01100cjb_ThermalRefVoltage":
 		return "YW-RG-ZD-4"
-	case "YW-power-TMEZD01247_LoadCurrent":
+	case "YW-power-TMEZD01247_LoadCurrent_K50001":
+		return "YW-O2-CS-7"
+	case "YW-power-TMEZD01247_LoadCurrent_K51001":
+		return "YW-O2-CS-9"
+	case "YW-power-TMEZD01247_LoadCurrent_K51007":
+		return "YW-O2-CS-15"
+	case "YW-power-TMEZD01247_LoadCurrent_K50003":
 		return "YW-O2-CS-1"
 	case "YW-thermal-TMEZD01121_PlatformHeater":
 		return "YW-RG-ZD-5"
@@ -185,9 +191,6 @@ func faultCodeForAlertID(alertID string) string {
 	const prefix = "YW-AttitudeOrbitControl-"
 	if strings.HasPrefix(alertID, prefix) {
 		key := strings.TrimPrefix(alertID, prefix)
-		if key == "TMEZD01044_ResetCount" {
-			key = "TMEZD01054_ResetCount"
-		}
 		return attitudeOrbitControlFaultCode(key)
 	}
 
@@ -212,42 +215,52 @@ func CheckPowerThresholdsWithState(metrics *model.PowerMetrics, sm *state.StateM
 	busMin, busMax := rangeOrDefault(tc.Power.TMEZD01096CjBBusVolt, 21.0, 29.4)
 	cpuMin, cpuMax := rangeOrDefault(tc.Power.TMEZD01011CjBCPUVolt, 3.1, 3.5)
 	thermalRefMin, thermalRefMax := rangeOrDefault(tc.Power.TMEZD01100CjBThermalRef, 4.5, 5.5)
-	loadMin, loadMax := rangeOrDefault(tc.Power.TMEZD01247LoadCurrent, 0.5, 5.0)
 
-	isFiring := metrics.CPUVoltage < cpuMin || metrics.CPUVoltage > cpuMax
-	alerts = appendAlert(alerts, sm,
-		"YW-power-TMEZD01011cjb_CPUVoltage", "CPUVoltage", isFiring,
-		fmt.Sprintf("CPU板电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.CPUVoltage, cpuMin, cpuMax),
-		fmt.Sprintf("CPU板电压已恢复正常: %.2fV", metrics.CPUVoltage),
-		metrics.CPUVoltage, nil, now)
+	if metricSampled(metrics.SampledValues, "TMEZD01011cjb_CPUVoltage", "CPUVoltage") {
+		isFiring := metrics.CPUVoltage < cpuMin || metrics.CPUVoltage > cpuMax
+		alerts = appendAlert(alerts, sm,
+			"YW-power-TMEZD01011cjb_CPUVoltage", "CPUVoltage", isFiring,
+			fmt.Sprintf("CPU板电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.CPUVoltage, cpuMin, cpuMax),
+			fmt.Sprintf("CPU板电压已恢复正常: %.2fV", metrics.CPUVoltage),
+			metrics.CPUVoltage, nil, now)
+	}
 
-	isFiring = metrics.BatteryVoltage < batMin || metrics.BatteryVoltage > batMax
-	alerts = appendAlert(alerts, sm,
-		"YW-power-TMEZD01095cjb_BatteryVoltage", "BatteryVoltage", isFiring,
-		fmt.Sprintf("蓄电池电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.BatteryVoltage, batMin, batMax),
-		fmt.Sprintf("蓄电池电压已恢复正常: %.2fV", metrics.BatteryVoltage),
-		metrics.BatteryVoltage, nil, now)
+	if metricSampled(metrics.SampledValues, "TMEZD01095cjb_BatteryVoltage", "BatteryVoltage") {
+		isFiring := metrics.BatteryVoltage < batMin || metrics.BatteryVoltage > batMax
+		alerts = appendAlert(alerts, sm,
+			"YW-power-TMEZD01095cjb_BatteryVoltage", "BatteryVoltage", isFiring,
+			fmt.Sprintf("蓄电池电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.BatteryVoltage, batMin, batMax),
+			fmt.Sprintf("蓄电池电压已恢复正常: %.2fV", metrics.BatteryVoltage),
+			metrics.BatteryVoltage, nil, now)
+	}
 
-	isFiring = metrics.BusVoltage < busMin || metrics.BusVoltage > busMax
-	alerts = appendAlert(alerts, sm,
-		"YW-power-TMEZD01096cjb_BusVoltage", "BusVoltage", isFiring,
-		fmt.Sprintf("母线电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.BusVoltage, busMin, busMax),
-		fmt.Sprintf("母线电压已恢复正常: %.2fV", metrics.BusVoltage),
-		metrics.BusVoltage, nil, now)
+	if metricSampled(metrics.SampledValues, "TMEZD01096cjb_BusVoltage", "BusVoltage") {
+		isFiring := metrics.BusVoltage < busMin || metrics.BusVoltage > busMax
+		alerts = appendAlert(alerts, sm,
+			"YW-power-TMEZD01096cjb_BusVoltage", "BusVoltage", isFiring,
+			fmt.Sprintf("母线电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.BusVoltage, busMin, busMax),
+			fmt.Sprintf("母线电压已恢复正常: %.2fV", metrics.BusVoltage),
+			metrics.BusVoltage, nil, now)
+	}
 
-	isFiring = metrics.ThermalRefVoltage < thermalRefMin || metrics.ThermalRefVoltage > thermalRefMax
-	alerts = appendAlert(alerts, sm,
-		"YW-power-TMEZD01100cjb_ThermalRefVoltage", "ThermalRefVoltage", isFiring,
-		fmt.Sprintf("热敏基准电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.ThermalRefVoltage, thermalRefMin, thermalRefMax),
-		fmt.Sprintf("热敏基准电压已恢复正常: %.2fV", metrics.ThermalRefVoltage),
-		metrics.ThermalRefVoltage, nil, now)
-
-	isFiring = metrics.LoadCurrent < loadMin || metrics.LoadCurrent > loadMax
-	alerts = appendAlert(alerts, sm,
-		"YW-power-TMEZD01247_LoadCurrent", "LoadCurrent", isFiring,
-		fmt.Sprintf("负载电流异常: %.2fA (正常[%.2f,%.2f]A)", metrics.LoadCurrent, loadMin, loadMax),
-		fmt.Sprintf("负载电流已恢复正常: %.2fA", metrics.LoadCurrent),
-		metrics.LoadCurrent, nil, now)
+	if metricSampled(metrics.SampledValues, "TMEZD01100cjb_ThermalRefVoltage", "ThermalRefVoltage") {
+		isFiring := metrics.ThermalRefVoltage < thermalRefMin || metrics.ThermalRefVoltage > thermalRefMax
+		alerts = appendAlert(alerts, sm,
+			"YW-power-TMEZD01100cjb_ThermalRefVoltage", "ThermalRefVoltage", isFiring,
+			fmt.Sprintf("热敏基准电压异常: %.2fV (正常[%.2f,%.2f]V)", metrics.ThermalRefVoltage, thermalRefMin, thermalRefMax),
+			fmt.Sprintf("热敏基准电压已恢复正常: %.2fV", metrics.ThermalRefVoltage),
+			metrics.ThermalRefVoltage, nil, now)
+	}
+	if sm != nil {
+		for _, result := range sm.CheckStartupCurrent(metrics) {
+			id := "YW-power-TMEZD01247_LoadCurrent_" + result.Command
+			delta := result.After - result.Before
+			detail := fmt.Sprintf("%s 加电前 %.4fA，加电后 %.4fA，增量 %.4fA", result.Command, result.Before, result.After, delta)
+			alerts = appendAlert(alerts, sm, id, "LoadCurrent", result.Low, detail+"，增量小于 0.1A", detail+"，增量已达 0.1A", result.After, map[string]interface{}{
+				"command": result.Command, "before_a": result.Before, "after_a": result.After, "delta_a": delta,
+			}, now)
+		}
+	}
 
 	return alerts
 }
@@ -273,6 +286,9 @@ func CheckThermalThresholdsWithState(metrics *model.ThermalMetrics, sm *state.St
 	now := time.Now().Unix()
 
 	appendTemperatureAlert := func(alertID, source string, isFiring bool, firingMsg, resolvedMsg string, metricValue float64) {
+		if !metricSampled(metrics.SampledValues, strings.TrimPrefix(alertID, "YW-thermal-"), source) {
+			return
+		}
 		before := len(alerts)
 		alerts = appendAlert(alerts, sm, alertID, source, isFiring, firingMsg, resolvedMsg, metricValue, nil, now)
 		for i := before; i < len(alerts); i++ {
@@ -302,7 +318,12 @@ func CheckThermalThresholdsWithState(metrics *model.ThermalMetrics, sm *state.St
 		metrics.BatteryTemp2)
 
 	checkHeater := func(alertID, source string, actual bool, expected *bool) {
-		if expected == nil {
+		alias := map[string]string{
+			"TMEZD01121_PlatformHeater": "PlatformHeaterSwitch",
+			"TMEZD01254_BatteryHeater":  "BatteryHeaterSwitch",
+			"TMEZD01115_TankHeater":     "TankHeaterSwitch",
+		}[source]
+		if expected == nil || !metricSampled(metrics.SampledValues, source, alias) {
 			return
 		}
 		isFiring := actual != *expected
@@ -343,6 +364,9 @@ func CheckCommThresholdsWithState(metrics *model.CommMetrics, sm *state.StateMan
 
 	now := time.Now().Unix()
 	checkNotIncreased := func(alertID, source string, current, previous uint32) {
+		if !commMetricSampled(metrics, source) || (prev != nil && !metricSampled(prev.AvailableValues, source)) {
+			return
+		}
 		isFiring := current <= previous
 		alerts = appendAlert(alerts, sm,
 			alertID, source, isFiring,
@@ -351,6 +375,9 @@ func CheckCommThresholdsWithState(metrics *model.CommMetrics, sm *state.StateMan
 			float64(current), map[string]interface{}{"previous": previous, "current": current}, now)
 	}
 	checkIncrease := func(alertID, source string, current, previous uint32) {
+		if !commMetricSampled(metrics, source) || (prev != nil && !metricSampled(prev.AvailableValues, source)) {
+			return
+		}
 		isFiring := current > previous
 		alerts = appendAlert(alerts, sm,
 			alertID, source, isFiring,
@@ -359,7 +386,7 @@ func CheckCommThresholdsWithState(metrics *model.CommMetrics, sm *state.StateMan
 			float64(current), map[string]interface{}{"previous": previous, "current": current}, now)
 	}
 	checkExpected := func(alertID, source string, current uint8, expected *int) {
-		if expected == nil {
+		if expected == nil || !commMetricSampled(metrics, source) {
 			return
 		}
 		actual := int(current)
@@ -381,22 +408,29 @@ func CheckCommThresholdsWithState(metrics *model.CommMetrics, sm *state.StateMan
 		checkNotIncreased("YW-comm-Com_CommandSeriaPortCount", "Com_CommandSeriaPortCount",
 			metrics.CommandSerialPortCount, prev.CommandSerialPortCount)
 
-		allO1NotIncreased := metrics.O1ReceiveDeviceResponseCount <= prev.O1ReceiveDeviceResponseCount &&
-			metrics.O1ReceiveTelemetryResponseCount <= prev.O1ReceiveTelemetryResponseCount &&
-			metrics.O1ReceiveRemoteControlResponseCount <= prev.O1ReceiveRemoteControlResponseCount
-		alerts = appendAlert(alerts, sm,
-			"YW-comm-noresponse", "O1_ResponseCounts", allO1NotIncreased,
-			"通信O1响应计数均未增加",
-			"通信O1响应计数已恢复增长",
-			float64(metrics.O1ReceiveDeviceResponseCount+metrics.O1ReceiveTelemetryResponseCount+metrics.O1ReceiveRemoteControlResponseCount),
-			map[string]interface{}{
-				"previous_device":         prev.O1ReceiveDeviceResponseCount,
-				"previous_telemetry":      prev.O1ReceiveTelemetryResponseCount,
-				"previous_remote_control": prev.O1ReceiveRemoteControlResponseCount,
-				"current_device":          metrics.O1ReceiveDeviceResponseCount,
-				"current_telemetry":       metrics.O1ReceiveTelemetryResponseCount,
-				"current_remote_control":  metrics.O1ReceiveRemoteControlResponseCount,
-			}, now)
+		if commMetricSampled(metrics, "O1_ReceiveDeviceResponseCount") &&
+			commMetricSampled(metrics, "O1_ReceiveTelemetryResponseCount") &&
+			commMetricSampled(metrics, "O1_ReceiveRemoteControlResponseCount") &&
+			metricSampled(prev.AvailableValues, "O1_ReceiveDeviceResponseCount") &&
+			metricSampled(prev.AvailableValues, "O1_ReceiveTelemetryResponseCount") &&
+			metricSampled(prev.AvailableValues, "O1_ReceiveRemoteControlResponseCount") {
+			allO1NotIncreased := metrics.O1ReceiveDeviceResponseCount <= prev.O1ReceiveDeviceResponseCount &&
+				metrics.O1ReceiveTelemetryResponseCount <= prev.O1ReceiveTelemetryResponseCount &&
+				metrics.O1ReceiveRemoteControlResponseCount <= prev.O1ReceiveRemoteControlResponseCount
+			alerts = appendAlert(alerts, sm,
+				"YW-comm-noresponse", "O1_ResponseCounts", allO1NotIncreased,
+				"通信O1响应计数均未增加",
+				"通信O1响应计数已恢复增长",
+				float64(metrics.O1ReceiveDeviceResponseCount+metrics.O1ReceiveTelemetryResponseCount+metrics.O1ReceiveRemoteControlResponseCount),
+				map[string]interface{}{
+					"previous_device":         prev.O1ReceiveDeviceResponseCount,
+					"previous_telemetry":      prev.O1ReceiveTelemetryResponseCount,
+					"previous_remote_control": prev.O1ReceiveRemoteControlResponseCount,
+					"current_device":          metrics.O1ReceiveDeviceResponseCount,
+					"current_telemetry":       metrics.O1ReceiveTelemetryResponseCount,
+					"current_remote_control":  metrics.O1ReceiveRemoteControlResponseCount,
+				}, now)
+		}
 
 		checkNotIncreased("YW-comm-TMEZD01150_ReceiveCTACount", "TMEZD01150_ReceiveCTACount",
 			metrics.ReceiveCTACount, prev.ReceiveCTACount)
@@ -413,20 +447,23 @@ func CheckCommThresholdsWithState(metrics *model.CommMetrics, sm *state.StateMan
 			metrics.NoTelemetryCount, prev.NoTelemetryCount)
 	}
 
-	snr := int(metrics.SNR)
-	alerts = appendAlert(alerts, sm,
-		"YW-comm-TMEZD01145_SNR", "TMEZD01145_SNR", snr < 0 || snr > 127,
-		fmt.Sprintf("通信机信噪比异常: %d (正常[0,127])", snr),
-		fmt.Sprintf("通信机信噪比已恢复: %d", snr),
-		float64(snr), nil, now)
+	if metricSampled(metrics.SampledValues, "TMEZD01145_SNR", "SNR") {
+		snr := int(metrics.SNR)
+		alerts = appendAlert(alerts, sm,
+			"YW-comm-TMEZD01145_SNR", "TMEZD01145_SNR", snr < 0 || snr > 127,
+			fmt.Sprintf("通信机信噪比异常: %d (正常[0,127])", snr),
+			fmt.Sprintf("通信机信噪比已恢复: %d", snr),
+			float64(snr), nil, now)
+	}
 
-	rssi := int(metrics.ReceiveRSSI)
-	alerts = appendAlert(alerts, sm,
-		"YW-comm-TMEZD01147_ReceiveRSSI", "TMEZD01147_ReceiveRSSI", rssi < 0 || rssi > 127,
-		fmt.Sprintf("通信机RSSI异常: %d (正常[0,127])", rssi),
-		fmt.Sprintf("通信机RSSI已恢复: %d", rssi),
-		float64(rssi), nil, now)
-
+	if metricSampled(metrics.SampledValues, "TMEZD01147_ReceiveRSSI", "ReceiveRSSI") {
+		rssi := int(metrics.ReceiveRSSI)
+		alerts = appendAlert(alerts, sm,
+			"YW-comm-TMEZD01147_ReceiveRSSI", "TMEZD01147_ReceiveRSSI", rssi < 0 || rssi > 127,
+			fmt.Sprintf("通信机RSSI异常: %d (正常[0,127])", rssi),
+			fmt.Sprintf("通信机RSSI已恢复: %d", rssi),
+			float64(rssi), nil, now)
+	}
 	checkExpected("YW-comm-TMEZD01155_SwitchState", "TMEZD01155_SwitchState",
 		metrics.TransmitSwitch, firstIntPtr(metrics.TransmissionExpected, tc.Comm.TransmissionExpected.Value))
 	checkExpected("YW-comm-TMEZD01167_TelemetryEncryptStatus", "TMEZD01167_TelemetryEncryptStatus",
@@ -456,9 +493,12 @@ func CheckActuatorThresholdsWithState(metrics *model.ActuatorMetrics, sm *state.
 	maxSpeed := 100 + tolerance
 
 	checkWheel := func(speed int16, axis string, min, max float64) {
+		source := map[string]string{"X": "TMEGNC2029_WheelSpeedX", "Y": "TMEGNC2030_WheelSpeedY", "Z": "TMEGNC2031_WheelSpeedZ"}[axis]
+		if !actuatorMetricSampled(metrics, source) {
+			return
+		}
 		s := float64(speed)
 		alertID := fmt.Sprintf("YW-MomentumWheel-WheelSpeed_%s", axis)
-		source := fmt.Sprintf("WheelSpeed%s", axis)
 		firingMsg := fmt.Sprintf("%s轴动量轮转速异常: %d (正常[%.0f,%.0f]rpm)", axis, speed, min, max)
 		resolvedMsg := fmt.Sprintf("%s轴动量轮转速已恢复: %d (正常[%.0f,%.0f]rpm)", axis, speed, min, max)
 		metadata := map[string]interface{}{
@@ -477,11 +517,24 @@ func CheckActuatorThresholdsWithState(metrics *model.ActuatorMetrics, sm *state.
 		checkWheel(metrics.WheelSpeedX, "X", minSpeed, maxSpeed)
 		checkWheel(metrics.WheelSpeedY, "Y", minSpeed, maxSpeed)
 		checkWheel(metrics.WheelSpeedZ, "Z", minSpeed, maxSpeed)
+		// 根据实际判据结束检查，不能用告警数量判断：持续异常的告警会被去重。
+		allNormal := actuatorMetricSampled(metrics, "TMEGNC2029_WheelSpeedX") && actuatorMetricSampled(metrics, "TMEGNC2030_WheelSpeedY") && actuatorMetricSampled(metrics, "TMEGNC2031_WheelSpeedZ")
+		for _, speed := range []int16{metrics.WheelSpeedX, metrics.WheelSpeedY, metrics.WheelSpeedZ} {
+			if float64(speed) < minSpeed || float64(speed) > maxSpeed {
+				allNormal = false
+			}
+		}
+		if allNormal {
+			metrics.SendCmdK53029 = 0
+		}
 	}
 
 	prev, _ := previousBusinessData(sm, "momentum_wheel", metrics).(*model.ActuatorMetrics)
 	if prev != nil {
 		checkIncrease := func(alertID, source string, current, previous uint32) {
+			if !actuatorMetricSampled(metrics, source) || !metricSampled(prev.AvailableValues, source) {
+				return
+			}
 			isFiring := current > previous
 			alerts = appendAlert(alerts, sm,
 				alertID, source, isFiring,
@@ -503,6 +556,20 @@ func CheckActuatorThresholdsWithState(metrics *model.ActuatorMetrics, sm *state.
 	}
 
 	return alerts
+}
+
+func commMetricSampled(metrics *model.CommMetrics, key string) bool {
+	if metrics == nil || metrics.SampledValues == nil {
+		return true
+	}
+	return metrics.SampledValues[key]
+}
+
+func actuatorMetricSampled(metrics *model.ActuatorMetrics, key string) bool {
+	if metrics == nil || metrics.SampledValues == nil {
+		return true
+	}
+	return metrics.SampledValues[key]
 }
 
 func wheelRange(t config.MetricThreshold, expected, tolerance float64) (float64, float64) {
@@ -534,8 +601,14 @@ func CheckAttitudeOrbitControlThresholdsWithState(metrics *model.AttitudeOrbitCo
 	}
 
 	checkIncrease := func(key string) {
+		if !aocMetricSampled(metrics, key) {
+			return
+		}
 		actual, ok := intValueFromMap(metrics.Values, key)
 		previous, prevOK := intValueFromMap(prev.Values, key)
+		if !ok || !prevOK {
+			return
+		}
 		metadata := map[string]interface{}{
 			"present":          ok,
 			"previous_present": prevOK,
@@ -553,7 +626,7 @@ func CheckAttitudeOrbitControlThresholdsWithState(metrics *model.AttitudeOrbitCo
 			metricValue = float64(actual)
 		}
 		alerts = appendAlert(alerts, sm,
-			"YW-AttitudeOrbitControl-"+aocAlertKey(key), key, isFiring,
+			"YW-AttitudeOrbitControl-"+key, key, isFiring,
 			fmt.Sprintf("姿态轨道控制计数 %s 增加: 上次=%s, 当前=%s", key, actualValueText(prevOK, previous), actualValueText(ok, actual)),
 			fmt.Sprintf("姿态轨道控制计数 %s 未继续增加: 当前=%s", key, actualValueText(ok, actual)),
 			metricValue, metadata, now)
@@ -573,13 +646,11 @@ func actualValueText(ok bool, actual int) string {
 	return strconv.Itoa(actual)
 }
 
-func aocAlertKey(key string) string {
-	// 故障树模板里 GNSS 复位计数使用 TMEZD01044，阈值配置当前键为 TMEZD01054。
-	// 这里按故障树 alert_id 输出，保证告警可以路由到 basic_event。
-	if key == "TMEZD01054_ResetCount" {
-		return "TMEZD01044_ResetCount"
+func aocMetricSampled(metrics *model.AttitudeOrbitControlMetrics, key string) bool {
+	if metrics == nil || metrics.SampledValues == nil {
+		return true
 	}
-	return key
+	return metrics.SampledValues[key]
 }
 
 func attitudeOrbitControlFaultCode(key string) string {
@@ -589,7 +660,7 @@ func attitudeOrbitControlFaultCode(key string) string {
 	case "TMEZD01041_CheckErrorCount",
 		"TMEZD01042_FrameHeaderErrorCount",
 		"TMEZD01043_FrameLengthErrorCount",
-		"TMEZD01054_ResetCount":
+		"TMEZD01044_ResetCount":
 		return "YW-O2-CS-8"
 	case "Gyroscope_No_telemetry_count":
 		return "YW-O2-CS-9"
@@ -605,7 +676,7 @@ func attitudeOrbitControlFaultCode(key string) string {
 		"TMEZD01027_FrameLengthErrorCount",
 		"TMEZD01028_ResetCount":
 		return "YW-O2-CS-12"
-	case "StarTrackerl_No_telemetry_count":
+	case "StarTrackerl_No_telemetry_count", "StarTracker1_No_telemetry_count", "StarTracker2_No_telemetry_count":
 		return "YW-O2-CS-13"
 	case "TMEZD01033_CheckErrorCount",
 		"TMEZD01034_FrameHeaderErrorCount",
@@ -668,7 +739,7 @@ func attitudeOrbitControlIncreaseKeys() []string {
 		"TMEZD01041_CheckErrorCount",
 		"TMEZD01042_FrameHeaderErrorCount",
 		"TMEZD01043_FrameLengthErrorCount",
-		"TMEZD01054_ResetCount",
+		"TMEZD01044_ResetCount",
 		"Gyroscope_No_telemetry_count",
 		"TMEZD01021_CheckErrorCount",
 		"TMEZD01022_FrameHeaderErrorCount",
@@ -680,6 +751,8 @@ func attitudeOrbitControlIncreaseKeys() []string {
 		"TMEZD01027_FrameLengthErrorCount",
 		"TMEZD01028_ResetCount",
 		"StarTrackerl_No_telemetry_count",
+		"StarTracker1_No_telemetry_count",
+		"StarTracker2_No_telemetry_count",
 		"TMEZD01033_CheckErrorCount",
 		"TMEZD01034_FrameHeaderErrorCount",
 		"TMEZD01035_FrameLengthErrorCount",
@@ -689,4 +762,17 @@ func attitudeOrbitControlIncreaseKeys() []string {
 		"TMEZD01039_FrameLengthErrorCount",
 		"TMEZD01040_ResetCount",
 	}
+}
+
+// metricSampled preserves complete-snapshot callers while gating incremental checks.
+func metricSampled(sampled map[string]bool, keys ...string) bool {
+	if sampled == nil {
+		return true
+	}
+	for _, key := range keys {
+		if sampled[key] {
+			return true
+		}
+	}
+	return false
 }

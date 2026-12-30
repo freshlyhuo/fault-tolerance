@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,11 +12,13 @@ import (
 	"os/signal"
 	"syscall"
 
-	"fault-diagnosis/pkg/config"
 	"fault-diagnosis/pkg/configrpc"
 	"fault-diagnosis/pkg/models"
 	"fault-diagnosis/pkg/receiver"
 	"fault-diagnosis/pkg/utils"
+	"fault-tolerance/pkg/configsub"
+	"fault-tolerance/pkg/configsync"
+	"fault-tolerance/pkg/runtimeconfig"
 	"go.uber.org/zap"
 )
 
@@ -28,7 +31,10 @@ var (
 )
 
 func main() {
+	configSubscription := configsub.RegisterFlags(flag.CommandLine)
 	flag.Parse()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	// 创建日志记录器
 	logger, err := utils.NewLogger(*logLevel)
@@ -38,19 +44,27 @@ func main() {
 	}
 	defer logger.Sync()
 
-	config.SetFaultTreeConfigPath(*configPath)
-	diagnosisEngine, err := newReloadableDiagnosisEngine(*configPath, logger, func(diagnosis *models.DiagnosisResult) {
-		handleDiagnosisResult(diagnosis, logger)
-	})
+	diagnosisEngine, err := runtimeconfig.NewDiagnosis(*configPath, logger)
 	if err != nil {
 		logger.Fatal("初始化诊断引擎失败", zap.Error(err))
 	}
 
+	diagnosisEngine.SetCallback(func(diagnosis *models.DiagnosisResult, _ map[string]string) {
+		handleDiagnosisResult(diagnosis, logger)
+	})
+	service := configrpc.NewRuntimeConfigServiceWithUpdater(diagnosisEngine)
+	if err := configsync.StartSubscriptions(ctx, *configSubscription, func(payload []byte) error {
+		response := service.HandleUpdateConfigPayload(payload)
+		if response.StatusCode != configrpc.StatusCodeSuccess {
+			return fmt.Errorf("fault diagnosis update rejected: status_code=%d active_version=%s", response.StatusCode, response.ActiveVersion)
+		}
+		logger.Info("故障树配置已更新", zap.String("active_version", response.ActiveVersion))
+		return nil
+	}, configrpc.DefaultModuleName); err != nil {
+		logger.Fatal("启动配置订阅失败", zap.Error(err))
+	}
 	var configRPCServer *configrpc.VSOAServer
 	if *enableConfigRPC {
-		service := configrpc.NewRuntimeConfigServiceWithReload(func() error {
-			return diagnosisEngine.Reload()
-		})
 		configRPCServer = configrpc.NewVSOAServer(*configRPCAddr, service)
 		if err := configRPCServer.Start(); err != nil {
 			logger.Fatal("启动配置RPC服务失败", zap.Error(err))

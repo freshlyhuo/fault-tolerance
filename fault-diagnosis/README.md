@@ -1,5 +1,7 @@
 # 故障诊断模块 (Fault Diagnosis Module)
 
+当前可执行文件统一由 `sh scripts/build_board_test.sh` 生成；全部保留程序的启动、配置及验收方式见 [上板运行指南](../docs/BOARD_EXECUTABLES.md)。
+
 ## 概述
 
 故障诊断模块是容错监控系统的核心组件，负责接收健康监测模块的告警事件，通过故障树分析（FTA）模型进行逻辑推理，判断系统级故障并生成诊断结论。

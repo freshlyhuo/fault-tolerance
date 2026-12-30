@@ -87,6 +87,14 @@ type ServiceMetrics struct {
 	BusinessCheckFail    int // 业务校验失败次数
 }
 
+// ResourceMetrics 保存对应表 Sheet2 的有效字段，缺测字段不填零。
+type ResourceMetrics struct {
+	Component     string
+	Instance      string
+	Values        map[string]interface{}
+	SampledValues map[string]bool
+}
+
 // ---------------- Business ----------------
 // BusinessMetrics 业务层健康监测指标基础结构
 type BusinessMetrics struct {
@@ -97,7 +105,8 @@ type BusinessMetrics struct {
 // ========== 供电服务检测指标 ==========
 // PowerMetrics 供电服务指标
 type PowerMetrics struct {
-	Timestamp int64 // 时间戳
+	Timestamp     int64           // 时间戳
+	SampledValues map[string]bool // 本次实际采样字段；nil表示完整数据。
 
 	// 电压类指标
 	BatteryVoltage    float64 // TMEZD01095: 蓄电池电压, 正常[21, 29.4]V
@@ -106,16 +115,20 @@ type PowerMetrics struct {
 	ThermalRefVoltage float64 // TMEZD01100: 热敏基准电压, 正常[4.5, 5.5]V
 
 	// 电流类指标
-	LoadCurrent float64 // TMEZD01247: 负载电流, 正常[0.5, 5]A
+	LoadCurrent     float64          // TMEZD01247: 负载电流（A）
+	StartupCommands map[string]bool  // 本次采样的加电指令标志，键为指令码
+	SourceTimesMS   map[string]int64 // 数据中心各字段源时间，发布订阅使用报文时间
 
 	// 设备上电状态类指标，true=on，false=off
-	CommunicationPowerStatus bool // Communication_power_status
-	GNSSAPowerStatus         bool // GNSSA_power_status
-	GNSSBPowerStatus         bool // GNSSB_power_status
-	GyroscopePowerStatus     bool // Gyroscope_power_status
-	MEMSPowerStatus          bool // MEMS_power_status
-	StarTrackerlPowerStatus  bool // StarTrackerl_power_status
-	MomentumWheelPowerStatus bool // MomentumWheel_power_status
+	CommunicationPowerStatus bool  // Communication_power_status
+	GNSSAPowerStatus         bool  // GNSSA_power_status
+	GNSSBPowerStatus         bool  // GNSSB_power_status
+	GyroscopePowerStatus     bool  // Gyroscope_power_status
+	MEMSPowerStatus          bool  // MEMS_power_status
+	StarTrackerlPowerStatus  bool  // 旧版未区分设备字段，保留兼容
+	StarTracker1PowerStatus  *bool // StarTracker1_power_status；nil表示尚未收到
+	StarTracker2PowerStatus  *bool // StarTracker2_power_status；nil表示尚未收到
+	MomentumWheelPowerStatus bool  // MomentumWheel_power_status
 
 	// 故障关联编号
 	FaultCodes []string // 关联的故障编号
@@ -124,7 +137,8 @@ type PowerMetrics struct {
 // ========== 热控服务检测指标 ==========
 // ThermalMetrics 热控服务指标
 type ThermalMetrics struct {
-	Timestamp int64 // 时间戳
+	Timestamp     int64           // 时间戳
+	SampledValues map[string]bool // 本次实际采样字段；nil表示完整数据。
 
 	// 温度类指标
 	ThermalTemps        [10]float64 // TMEZD01066-01075: cjb热控温度1~10
@@ -151,7 +165,8 @@ type ThermalMetrics struct {
 // ========== 通信服务检测指标 ==========
 // CommMetrics 通信服务指标(包含串口通信)
 type CommMetrics struct {
-	Timestamp int64 // 时间戳
+	Timestamp       int64           // 时间戳
+	AvailableValues map[string]bool // 当前快照中有效的字段；nil表示完整数据。
 
 	// 通信状态类指标
 	CANStatus      uint8 // CAN通信状态: 1=正常应答, 0=无应答
@@ -195,7 +210,8 @@ type CommMetrics struct {
 	RemoteControlExpected *int // Communicator_RemoteControl_ExpectedState
 
 	// 故障关联编号
-	FaultCodes []string // 关联的故障编号
+	FaultCodes    []string        // 关联的故障编号
+	SampledValues map[string]bool // 本次遥测包实际携带的指标；nil 表示所有字段均为本次采样值
 }
 
 // ========== 通信机检测指标 ==========
@@ -222,15 +238,21 @@ type TransceiverMetrics struct {
 // ========== 姿态控制机构检测指标 ==========
 // ActuatorMetrics 姿态控制机构(动量轮)指标
 type ActuatorMetrics struct {
-	Timestamp int64 // 时间戳
+	AvailableValues map[string]bool // 当前快照中有效的字段；nil表示完整数据。
+	Timestamp       int64           // 时间戳
+
+	ExpectedState               *int   `json:"MomentumWheel_ExpectedState"`
+	SoftwareRecInstructionCount uint32 `json:"MomentumWheel_SoftwareRecInstructionCount"`
+	CorrectRecInstructionCount  uint32 `json:"MomentumWheel_CorrectRecInstructionCount"`
+	CommandSerialPortCount      uint32 `json:"MomentumWheel_CommandSeriaPortCount"`
 
 	// 指令状态
 	SendCmdK53029 uint8 // SendCmd_K53029: 动量轮转速设置指令
 
 	// 动量轮转速指标
-	WheelSpeedX int16 // TMEGNC2029: X轴动量轮转速(反馈), 正常约100转
-	WheelSpeedY int16 // TMEGNC2030: Y轴动量轮转速(反馈), 正常约100转
-	WheelSpeedZ int16 // TMEGNC2031: Z轴动量轮转速(反馈), 正常约100转
+	WheelSpeedX int16 `json:"TMEGNC2029_WheelSpeedX"` // X轴动量轮转速(反馈), 正常约100转
+	WheelSpeedY int16 `json:"TMEGNC2030_WheelSpeedY"` // Y轴动量轮转速(反馈), 正常约100转
+	WheelSpeedZ int16 `json:"TMEGNC2031_WheelSpeedZ"` // Z轴动量轮转速(反馈), 正常约100转
 
 	// 无遥测计数
 	NoTelemetryCount uint32 // MomentumWheel_No_telemetry_count
@@ -242,14 +264,16 @@ type ActuatorMetrics struct {
 	ResetCount            uint32 // TMEZD01016_ResetCount
 
 	// 故障关联编号
-	FaultCodes []string // 关联的故障编号
+	FaultCodes    []string        // 关联的故障编号
+	SampledValues map[string]bool // 本次遥测包实际携带的指标；nil 表示所有字段均为本次采样值
 }
 
 // ========== 姿态轨道控制检测指标 ==========
 // AttitudeOrbitControlMetrics 姿态轨道控制指标（按阈值配置键值动态上报）
 type AttitudeOrbitControlMetrics struct {
-	Timestamp int64                  // 时间戳
-	Values    map[string]interface{} // 阈值配置中的键到运行时值的映射
+	Timestamp     int64                  // 时间戳
+	Values        map[string]interface{} // 阈值配置中的键到运行时值的映射
+	SampledValues map[string]bool        // 本次遥测包实际携带的指标；nil 表示 Values 全部为本次采样值
 }
 
 // ========== 推进系统检测指标 ==========
